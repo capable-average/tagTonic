@@ -8,7 +8,7 @@ Edit tags, pull lyrics and album art right from your terminal. Supports image re
 
 ![alt text](assets/main-1.png)
 
-[![Go Version](https://img.shields.io/badge/Go-1.21+-00ADD8?style=flat&logo=go)](https://go.dev/)
+[![Go Version](https://img.shields.io/badge/Go-1.22+-00ADD8?style=flat&logo=go)](https://go.dev/)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 </div>
@@ -25,13 +25,13 @@ Edit tags, pull lyrics and album art right from your terminal. Supports image re
 
 ## Get Started
 
-**Requirements:** Go 1.21+
+**Requirements:** Go 1.22+
 
 #### Clone
 
 ```bash
 # Clone and build
-git clone https://github.com/sk-pathak/tagTonic.git
+git clone https://github.com/capable-average/tagTonic.git
 cd tagTonic
 ```
 #### 1. Build with make
@@ -41,9 +41,9 @@ make build
 ```
 
 #### 2. Build without make
-```
-mkdir build
-go build -o tagTonic
+```bash
+mkdir -p build
+go build -o build/tagTonic .
 ```
 
 #### Run tagTonic
@@ -80,10 +80,12 @@ tagTonic batch --dir ./music --recursive --lyrics --artwork
 | Command | Action | Key Flags |
 |---------|--------------|-----------|
 | `tui` | Launch the interactive UI | – |
-| `edit` | Manually set tags | `--title` `--artist` `--album` `--genre` `--year` `--lyrics` `--artwork` |
-| `fetch` | Auto-fetch from APIs | `--lyrics` `--artwork` `--force` |
-| `batch` | Process multiple files | `--dir` `--recursive` `--pattern` `--lyrics` `--artwork` `--force` |
-| `show` | Display current metadata | – |
+| `edit` | Manually set tags | `--title` `--artist` `--album` `--genre` `--year` `--lyrics` `--artwork` `--clear-lyrics` `--clear-artwork` |
+| `fetch` | Auto-fetch from APIs | `--lyrics` `--artwork` `--force` `--clear-lyrics` `--clear-artwork` |
+| `batch` | Process multiple files | `--dir` `--recursive` `--pattern` `--lyrics` `--artwork` `--force` `--workers` `--no-progress` |
+| `show` | Display current metadata | `--json` `--artwork` |
+
+`batch` exit codes: `0` when all files finish without operational errors (including files with existing or unavailable metadata); `1` if any file read/write or provider/network error occurs.
 
 Full docs → [USAGE.md](docs/USAGE.md)
 
@@ -92,9 +94,13 @@ Full docs → [USAGE.md](docs/USAGE.md)
 ## Development
 
 ```bash
-make build    # Compile
-make run      # Build + launch TUI
-make lint     # Code quality checks
+make build      # Compile binary to build/tagTonic
+make run        # Build + launch TUI
+make test       # Run unit tests
+make test-race  # Run unit tests with race detector
+make lint       # Run go vet
+make fmt        # Format Go sources
+make check      # Run fmt, lint, and test-race
 ```
 
 ---

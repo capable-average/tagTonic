@@ -1,0 +1,196 @@
+package fetcher
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"image"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func tinyPNG(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 4, 4))); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestReadBoundedBody_RejectsOversized(t *testing.T) {
+	data := strings.Repeat("a", 100)
+	if _, err := readBoundedBody(strings.NewReader(data), 50); err == nil {
+		t.Fatalf("expected error for oversized response body")
+	}
+	got, err := readBoundedBody(strings.NewReader(data), 100)
+	if err != nil || len(got) != 100 {
+		t.Fatalf("expected 100 bytes, got %d, err=%v", len(got), err)
+	}
+}
+
+func TestScoreArtworkCandidate(t *testing.T) {
+	tests := []struct {
+		name       string
+		qTitle     string
+		qArtist    string
+		qAlbum     string
+		cArtist    string
+		cAlbum     string
+		cTitle     string
+		wantAccept bool
+	}{
+		{
+			name:       "exact match",
+			qTitle:     "Paranoid Android",
+			qArtist:    "Radiohead",
+			qAlbum:     "OK Computer",
+			cArtist:    "Radiohead",
+			cAlbum:     "OK Computer",
+			wantAccept: true,
+		},
+		{
+			name:       "case punctuation and ampersand variation",
+			qTitle:     "Track",
+			qArtist:    "Simon & Garfunkel",
+			qAlbum:     "Bridge Over Troubled Water",
+			cArtist:    "Simon and Garfunkel",
+			cAlbum:     "Bridge over Troubled Water!",
+			wantAccept: true,
+		},
+		{
+			name:       "remaster suffix variation",
+			qTitle:     "Time",
+			qArtist:    "Pink Floyd",
+			qAlbum:     "The Dark Side of the Moon",
+			cArtist:    "Pink Floyd",
+			cAlbum:     "The Dark Side of the Moon (2011 Remastered)",
+			wantAccept: true,
+		},
+		{
+			name:       "reject wrong album",
+			qTitle:     "Time",
+			qArtist:    "Pink Floyd",
+			qAlbum:     "The Dark Side of the Moon",
+			cArtist:    "Pink Floyd",
+			cAlbum:     "Wish You Were Here",
+			wantAccept: false,
+		},
+		{
+			name:       "reject wrong artist",
+			qTitle:     "Hello",
+			qArtist:    "Adele",
+			qAlbum:     "25",
+			cArtist:    "Lionel Richie",
+			cAlbum:     "25",
+			wantAccept: false,
+		},
+		{
+			name:       "reject karaoke cover",
+			qTitle:     "Bohemian Rhapsody",
+			qArtist:    "Queen",
+			qAlbum:     "A Night at the Opera",
+			cArtist:    "Queen",
+			cAlbum:     "A Night at the Opera (Karaoke Tribute)",
+			wantAccept: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, ok := scoreArtworkCandidate(tc.qTitle, tc.qArtist, tc.qAlbum, tc.cArtist, tc.cAlbum, tc.cTitle)
+			if ok != tc.wantAccept {
+				t.Fatalf("got accepted=%v, want %v", ok, tc.wantAccept)
+			}
+		})
+	}
+}
+
+func TestArtworkFetch_SelectsByMatchQualityNotSpeed(t *testing.T) {
+	goodImg := tinyPNG(t)
+	badImg := append(tinyPNG(t), []byte("EXTRA")...)
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/search") && strings.Contains(r.URL.RawQuery, "q="):
+			// Fast Deezer response with a mismatched album and a partial match.
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"data":[{"title":"Wrong","artist":{"name":"Someone Else"},"album":{"title":"Unrelated","cover_xl":"%s/img/bad"}}]}`, srv.URL)
+		case strings.HasPrefix(r.URL.Path, "/search") && strings.Contains(r.URL.RawQuery, "entity=album"):
+			// Slower iTunes response with exact match.
+			time.Sleep(40 * time.Millisecond)
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"resultCount":1,"results":[{"artistName":"Daft Punk","collectionName":"Discovery","artworkUrl100":"%s/img/good100x100"}]}`, srv.URL)
+		case strings.HasPrefix(r.URL.Path, "/ws/2/release/"):
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"releases":[]}`)
+		case r.URL.Path == "/img/bad":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(badImg)
+		case r.URL.Path == "/img/good500x500":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(goodImg)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	af := &artworkFetcher{
+		client:        srv.Client(),
+		deezerBaseURL: srv.URL,
+		itunesBaseURL: srv.URL,
+		mbBaseURL:     srv.URL,
+		caaBaseURL:    srv.URL,
+	}
+
+	got, err := af.Fetch("One More Time", "Daft Punk", "Discovery")
+	if err != nil {
+		t.Fatalf("Fetch failed: %v", err)
+	}
+	if !bytes.Equal(got, goodImg) {
+		t.Fatalf("expected exact-match image rather than fast mismatched image")
+	}
+}
+
+func TestArtworkFetch_DistinguishesNotFoundVsOperationalError(t *testing.T) {
+	srvNotFound := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"releases":[],"results":[],"data":[]}`))
+	}))
+	defer srvNotFound.Close()
+
+	afNotFound := &artworkFetcher{
+		client:        srvNotFound.Client(),
+		deezerBaseURL: srvNotFound.URL,
+		itunesBaseURL: srvNotFound.URL,
+		mbBaseURL:     srvNotFound.URL,
+		caaBaseURL:    srvNotFound.URL,
+	}
+	_, err := afNotFound.Fetch("Song", "Artist", "Album")
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+
+	srvErr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srvErr.Close()
+
+	afErr := &artworkFetcher{
+		client:        srvErr.Client(),
+		deezerBaseURL: srvErr.URL,
+		itunesBaseURL: srvErr.URL,
+		mbBaseURL:     srvErr.URL,
+		caaBaseURL:    srvErr.URL,
+	}
+	_, err = afErr.Fetch("Song", "Artist", "Album")
+	if err == nil || errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected operational error (not ErrNotFound), got %v", err)
+	}
+}

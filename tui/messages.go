@@ -1,6 +1,9 @@
 package tui
 
-import "tagTonic/mp3"
+import (
+	"tagTonic/fetcher"
+	"tagTonic/mp3"
+)
 
 type Mode int
 
@@ -36,15 +39,19 @@ type LyricsFetchedMsg struct {
 }
 
 type BatchProcessMsg struct {
-	FilePath string
-	Success  bool
-	Error    error
+	FilePath       string
+	Success        bool
+	Unavailable    bool
+	LyricsOutcome  fetcher.MetadataOutcome
+	ArtworkOutcome fetcher.MetadataOutcome
+	Error          error
 }
 
 type BatchCompleteMsg struct {
-	Total     int
-	Succeeded int
-	Failed    int
+	Total       int
+	Succeeded   int
+	Unavailable int
+	Failed      int
 }
 
 type BatchTagAppliedMsg struct {

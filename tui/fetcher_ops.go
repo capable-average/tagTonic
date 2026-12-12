@@ -91,6 +91,7 @@ func (a *App) batchFetchLyrics() tea.Cmd {
 	a.batchTotal = len(selectedFiles)
 	a.batchProcessed = 0
 	a.batchSucceeded = 0
+	a.batchUnavailable = 0
 	a.batchFailed = 0
 	a.batchFilePaths = selectedFiles
 	a.batchMode = "lyrics"
@@ -108,6 +109,7 @@ func (a *App) batchFetchArtwork() tea.Cmd {
 	a.batchTotal = len(selectedFiles)
 	a.batchProcessed = 0
 	a.batchSucceeded = 0
+	a.batchUnavailable = 0
 	a.batchFailed = 0
 	a.batchFilePaths = selectedFiles
 	a.batchMode = "artwork"
@@ -125,6 +127,7 @@ func (a *App) batchFetchBoth() tea.Cmd {
 	a.batchTotal = len(selectedFiles)
 	a.batchProcessed = 0
 	a.batchSucceeded = 0
+	a.batchUnavailable = 0
 	a.batchFailed = 0
 	a.batchFilePaths = selectedFiles
 	a.batchMode = "both"
@@ -150,6 +153,7 @@ func (a *App) applyBulkTags() tea.Cmd {
 	a.batchTotal = len(selectedFiles)
 	a.batchProcessed = 0
 	a.batchSucceeded = 0
+	a.batchUnavailable = 0
 	a.batchFailed = 0
 	a.batchFilePaths = selectedFiles
 

@@ -36,6 +36,7 @@ type App struct {
 	batchTotal        int
 	batchProcessed    int
 	batchSucceeded    int
+	batchUnavailable  int
 	batchFailed       int
 	batchFilePaths    []string
 	batchMode         string // "lyrics", "artwork", "both"
@@ -168,13 +169,15 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.batchProcessed++
 		if msg.Success {
 			a.batchSucceeded++
+		} else if msg.Unavailable {
+			a.batchUnavailable++
 		} else {
 			a.batchFailed++
 			logrus.Errorf("Batch process failed for %s: %v", msg.FilePath, msg.Error)
 		}
 
-		if cmd := a.setStatus(fmt.Sprintf("Processing: %d/%d (✓%d ✗%d)",
-			a.batchProcessed, a.batchTotal, a.batchSucceeded, a.batchFailed), 0); cmd != nil {
+		if cmd := a.setStatus(fmt.Sprintf("Processing: %d/%d (✓%d -%d ✗%d)",
+			a.batchProcessed, a.batchTotal, a.batchSucceeded, a.batchUnavailable, a.batchFailed), 0); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
 
@@ -190,9 +193,10 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			cmds = append(cmds, func() tea.Msg {
 				return BatchCompleteMsg{
-					Total:     a.batchTotal,
-					Succeeded: a.batchSucceeded,
-					Failed:    a.batchFailed,
+					Total:       a.batchTotal,
+					Succeeded:   a.batchSucceeded,
+					Unavailable: a.batchUnavailable,
+					Failed:      a.batchFailed,
 				}
 			})
 		}
@@ -202,15 +206,18 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.batchTotal = 0
 		a.batchProcessed = 0
 		a.batchSucceeded = 0
+		a.batchUnavailable = 0
 		a.batchFailed = 0
 
 		var status string
-		if msg.Failed == 0 {
-			status = fmt.Sprintf("✓ Batch completed successfully: %d files processed", msg.Succeeded)
-		} else if msg.Succeeded == 0 {
+		if msg.Failed == 0 && msg.Unavailable == 0 {
+			status = fmt.Sprintf("✓ Batch completed successfully: %d files updated", msg.Succeeded)
+		} else if msg.Failed == 0 {
+			status = fmt.Sprintf("✓ Batch complete: %d updated, %d unavailable", msg.Succeeded, msg.Unavailable)
+		} else if msg.Succeeded == 0 && msg.Unavailable == 0 {
 			status = fmt.Sprintf("✗ Batch failed: all %d files had errors", msg.Failed)
 		} else {
-			status = fmt.Sprintf("Batch completed with errors: %d succeeded, %d failed", msg.Succeeded, msg.Failed)
+			status = fmt.Sprintf("Batch complete: %d updated, %d unavailable, %d failed", msg.Succeeded, msg.Unavailable, msg.Failed)
 		}
 
 		if cmd := a.setStatus(status, 3); cmd != nil {

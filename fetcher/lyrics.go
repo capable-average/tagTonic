@@ -3,8 +3,8 @@ package fetcher
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -53,26 +53,39 @@ func (lf *lyricsFetcher) Fetch(title, artist string) (string, error) {
 		lf.fetchFromChartLyrics,
 	}
 
+	var operationalErr error
+
 	if len(searchVariants) > 0 {
 		variant := searchVariants[0]
-		if lyrics := lf.fetchConcurrently(variant.title, variant.artist, sources); lyrics != "" {
+		lyrics, err := lf.fetchConcurrently(variant.title, variant.artist, sources)
+		if lyrics != "" {
 			return lyrics, nil
+		}
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			operationalErr = err
 		}
 	}
 
 	for i := 1; i < len(searchVariants); i++ {
 		variant := searchVariants[i]
 		for _, source := range sources {
-			if lyrics, err := source(variant.title, variant.artist); err == nil && lyrics != "" {
+			lyrics, err := source(variant.title, variant.artist)
+			if err == nil && lyrics != "" {
 				return lyrics, nil
+			}
+			if err != nil && !errors.Is(err, ErrNotFound) && operationalErr == nil {
+				operationalErr = err
 			}
 		}
 	}
 
-	return "", fmt.Errorf("failed to fetch lyrics from all sources with all search variants")
+	if operationalErr != nil {
+		return "", fmt.Errorf("failed to fetch lyrics: %w", operationalErr)
+	}
+	return "", fmt.Errorf("%w: no lyrics found across providers", ErrNotFound)
 }
 
-func (lf *lyricsFetcher) fetchConcurrently(title, artist string, sources []func(string, string) (string, error)) string {
+func (lf *lyricsFetcher) fetchConcurrently(title, artist string, sources []func(string, string) (string, error)) (string, error) {
 	type result struct {
 		lyrics string
 		err    error
@@ -96,18 +109,25 @@ func (lf *lyricsFetcher) fetchConcurrently(title, artist string, sources []func(
 		}(source, sourceName)
 	}
 
+	var firstOpErr error
 	for i := 0; i < len(sources); i++ {
 		select {
 		case res := <-results:
 			if res.err == nil && res.lyrics != "" {
-				return res.lyrics
+				return res.lyrics, nil
+			}
+			if res.err != nil && !errors.Is(res.err, ErrNotFound) && firstOpErr == nil {
+				firstOpErr = fmt.Errorf("%s: %w", res.source, res.err)
 			}
 		case <-ctx.Done():
-			return ""
+			return "", ctx.Err()
 		}
 	}
 
-	return ""
+	if firstOpErr != nil {
+		return "", firstOpErr
+	}
+	return "", ErrNotFound
 }
 
 type searchVariant struct {
@@ -216,11 +236,11 @@ func (lf *lyricsFetcher) fetchFromGenius(title, artist string) (string, error) {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("genius search failed with status: %d", resp.StatusCode)
+	if err := checkHTTPStatus(resp, "genius"); err != nil {
+		return "", err
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBoundedBody(resp.Body, maxAPIResponseBytes)
 	if err != nil {
 		return "", err
 	}
@@ -255,12 +275,12 @@ func (lf *lyricsFetcher) fetchFromGenius(title, artist string) (string, error) {
 	}
 
 	if len(searchResp.Response.Hits) == 0 {
-		return "", fmt.Errorf("no results found on genius")
+		return "", fmt.Errorf("%w: no results found on genius", ErrNotFound)
 	}
 
 	bestMatch := lf.findBestGeniusMatch(title, artist, searchResp.Response.Hits)
 	if bestMatch == nil {
-		return "", fmt.Errorf("no suitable match found on genius")
+		return "", fmt.Errorf("%w: no suitable match found on genius", ErrNotFound)
 	}
 
 	return lf.scrapeGeniusLyrics(bestMatch.Result.URL)
@@ -379,11 +399,11 @@ func (lf *lyricsFetcher) scrapeGeniusLyrics(geniusURL string) (string, error) {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("failed to fetch genius page: %d", resp.StatusCode)
+	if err := checkHTTPStatus(resp, "genius page"); err != nil {
+		return "", err
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBoundedBody(resp.Body, maxHTMLResponseBytes)
 	if err != nil {
 		return "", err
 	}
@@ -417,7 +437,7 @@ func (lf *lyricsFetcher) scrapeGeniusLyrics(geniusURL string) (string, error) {
 		}
 	}
 
-	return "", fmt.Errorf("could not extract lyrics from genius page")
+	return "", fmt.Errorf("%w: could not extract lyrics from genius page", ErrNotFound)
 }
 
 func (lf *lyricsFetcher) cleanHTMLLyrics(html string) string {
@@ -488,11 +508,11 @@ func (lf *lyricsFetcher) fetchFromAZLyrics(title, artist string) (string, error)
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("azlyrics returned status: %d", resp.StatusCode)
+	if err := checkHTTPStatus(resp, "azlyrics"); err != nil {
+		return "", err
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBoundedBody(resp.Body, maxHTMLResponseBytes)
 	if err != nil {
 		return "", err
 	}
@@ -527,7 +547,7 @@ func (lf *lyricsFetcher) fetchFromAZLyrics(title, artist string) (string, error)
 	lyrics := lf.cleanHTMLLyrics(lyricsHTML)
 
 	if len(strings.TrimSpace(lyrics)) < 20 {
-		return "", fmt.Errorf("lyrics too short, probably not found")
+		return "", fmt.Errorf("%w: lyrics too short, probably not found", ErrNotFound)
 	}
 
 	return lyrics, nil
@@ -562,11 +582,11 @@ func (lf *lyricsFetcher) fetchFromLyricsOvh(title, artist string) (string, error
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("lyrics.ovh API returned status: %d", resp.StatusCode)
+	if err := checkHTTPStatus(resp, "lyrics.ovh"); err != nil {
+		return "", err
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBoundedBody(resp.Body, maxAPIResponseBytes)
 	if err != nil {
 		return "", err
 	}
@@ -581,11 +601,11 @@ func (lf *lyricsFetcher) fetchFromLyricsOvh(title, artist string) (string, error
 	}
 
 	if response.Error != "" {
-		return "", fmt.Errorf("lyrics.ovh error: %s", response.Error)
+		return "", fmt.Errorf("%w: lyrics.ovh error: %s", ErrNotFound, response.Error)
 	}
 
 	if response.Lyrics == "" {
-		return "", fmt.Errorf("no lyrics found")
+		return "", fmt.Errorf("%w: no lyrics found", ErrNotFound)
 	}
 
 	return response.Lyrics, nil
@@ -613,11 +633,11 @@ func (lf *lyricsFetcher) fetchFromChartLyrics(title, artist string) (string, err
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("chartlyrics status %d", resp.StatusCode)
+	if err := checkHTTPStatus(resp, "chartlyrics"); err != nil {
+		return "", err
 	}
 
-	data, err := io.ReadAll(resp.Body)
+	data, err := readBoundedBody(resp.Body, maxAPIResponseBytes)
 	if err != nil {
 		return "", err
 	}
@@ -628,13 +648,13 @@ func (lf *lyricsFetcher) fetchFromChartLyrics(title, artist string) (string, err
 	start := strings.Index(xmlLower, "<lyric>")
 	end := strings.Index(xmlLower, "</lyric>")
 	if start == -1 || end == -1 || end <= start+7 {
-		return "", fmt.Errorf("no lyrics tag")
+		return "", fmt.Errorf("%w: no lyrics tag", ErrNotFound)
 	}
 
 	lyric := xml[start+7 : end]
 	lyric = strings.TrimSpace(lyric)
 	if lyric == "" {
-		return "", fmt.Errorf("empty lyric")
+		return "", fmt.Errorf("%w: empty lyric", ErrNotFound)
 	}
 
 	replacer := strings.NewReplacer(

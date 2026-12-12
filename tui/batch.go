@@ -1,165 +1,127 @@
 package tui
 
 import (
-	"path/filepath"
+	"errors"
+	"fmt"
+	"strings"
 	"tagTonic/fetcher"
 	"tagTonic/mp3"
+	"tagTonic/utils"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/sirupsen/logrus"
 )
 
 func (a *App) processBatchLyrics(filePaths []string, index int) tea.Cmd {
 	if index >= len(filePaths) {
 		return nil
 	}
-
-	filePath := filePaths[index]
-
-	return func() tea.Msg {
-		te := mp3.NewTagEditor()
-		lf := fetcher.NewLyricsFetcher()
-
-		tags, err := te.ReadTags(filePath)
-		if err != nil {
-			return BatchProcessMsg{
-				FilePath: filePath,
-				Success:  false,
-				Error:    err,
-			}
-		}
-
-		lyrics, err := lf.Fetch(tags.Title, tags.Artist)
-		if err != nil {
-			return BatchProcessMsg{
-				FilePath: filePath,
-				Success:  false,
-				Error:    err,
-			}
-		}
-
-		updates := mp3.TagUpdates{
-			Lyrics: lyrics,
-		}
-		err = te.EditTags(filePath, updates)
-		if err != nil {
-			return BatchProcessMsg{
-				FilePath: filePath,
-				Success:  false,
-				Error:    err,
-			}
-		}
-
-		return BatchProcessMsg{
-			FilePath: filePath,
-			Success:  true,
-			Error:    nil,
-		}
-	}
+	return a.processBatchFile(filePaths[index], true, false)
 }
 
 func (a *App) processBatchArtwork(filePaths []string, index int) tea.Cmd {
 	if index >= len(filePaths) {
 		return nil
 	}
-
-	filePath := filePaths[index]
-
-	return func() tea.Msg {
-		te := mp3.NewTagEditor()
-		af := fetcher.NewArtworkFetcher()
-
-		tags, err := te.ReadTags(filePath)
-		if err != nil {
-			return BatchProcessMsg{
-				FilePath: filePath,
-				Success:  false,
-				Error:    err,
-			}
-		}
-
-		artwork, err := af.Fetch(tags.Title, tags.Artist, tags.Album)
-		if err != nil {
-			return BatchProcessMsg{
-				FilePath: filePath,
-				Success:  false,
-				Error:    err,
-			}
-		}
-
-		updates := mp3.TagUpdates{
-			Artwork: artwork,
-		}
-		err = te.EditTags(filePath, updates)
-		if err != nil {
-			return BatchProcessMsg{
-				FilePath: filePath,
-				Success:  false,
-				Error:    err,
-			}
-		}
-
-		return BatchProcessMsg{
-			FilePath: filePath,
-			Success:  true,
-			Error:    nil,
-		}
-	}
+	return a.processBatchFile(filePaths[index], false, true)
 }
 
 func (a *App) processBatchBoth(filePaths []string, index int) tea.Cmd {
 	if index >= len(filePaths) {
 		return nil
 	}
+	return a.processBatchFile(filePaths[index], true, true)
+}
 
-	filePath := filePaths[index]
+func (a *App) processBatchFile(filePath string, wantLyrics, wantArtwork bool) tea.Cmd {
+	geniusKey := ""
+	if a.config != nil {
+		geniusKey = a.config.GeniusAPIKey
+	}
 
 	return func() tea.Msg {
 		te := mp3.NewTagEditor()
-		lf := fetcher.NewLyricsFetcher()
+		var lf fetcher.LyricsFetcher
+		if geniusKey != "" {
+			lf = fetcher.NewLyricsFetcherWithConfig(geniusKey)
+		} else {
+			lf = fetcher.NewLyricsFetcher()
+		}
 		af := fetcher.NewArtworkFetcher()
 
-		tags, err := te.ReadTags(filePath)
-		if err != nil {
-			return BatchProcessMsg{
-				FilePath: filePath,
-				Success:  false,
-				Error:    err,
-			}
-		}
+		return runBatchFile(filePath, te, lf, af, wantLyrics, wantArtwork)
+	}
+}
 
-		var lyrics string
-		var artwork []byte
+func runBatchFile(filePath string, te mp3.TagEditor, lf fetcher.LyricsFetcher, af fetcher.ArtworkFetcher, wantLyrics, wantArtwork bool) BatchProcessMsg {
+	msg := BatchProcessMsg{
+		FilePath:       filePath,
+		LyricsOutcome:  fetcher.OutcomeNotRequested,
+		ArtworkOutcome: fetcher.OutcomeNotRequested,
+	}
 
-		lyrics, err = lf.Fetch(tags.Title, tags.Artist)
-		if err != nil {
-			logrus.Debugf("Failed to fetch lyrics for %s: %v", filepath.Base(filePath), err)
-		}
+	tags, err := te.ReadTags(filePath)
+	if err != nil {
+		msg.Error = err
+		return msg
+	}
 
-		artwork, err = af.Fetch(tags.Title, tags.Artist, tags.Album)
-		if err != nil {
-			logrus.Debugf("Failed to fetch artwork for %s: %v", filepath.Base(filePath), err)
-		}
+	sourceTitle := tags.Title
+	if strings.TrimSpace(sourceTitle) == "" {
+		sourceTitle = utils.DeriveTitleFromFilename(filePath)
+	}
 
-		if lyrics != "" || len(artwork) > 0 {
-			updates := mp3.TagUpdates{
-				Lyrics:  lyrics,
-				Artwork: artwork,
-			}
-			err = te.EditTags(filePath, updates)
-			if err != nil {
-				return BatchProcessMsg{
-					FilePath: filePath,
-					Success:  false,
-					Error:    err,
-				}
-			}
-		}
+	updates := mp3.TagUpdates{}
+	var errs []error
 
-		return BatchProcessMsg{
-			FilePath: filePath,
-			Success:  true,
-			Error:    nil,
+	if wantLyrics {
+		lyrics, lErr := lf.Fetch(sourceTitle, tags.Artist)
+		if lErr == nil && lyrics != "" {
+			updates.Lyrics = lyrics
+			msg.LyricsOutcome = fetcher.OutcomeUpdated
+		} else if errors.Is(lErr, fetcher.ErrNotFound) || (lErr == nil && lyrics == "") {
+			msg.LyricsOutcome = fetcher.OutcomeUnavailable
+		} else {
+			msg.LyricsOutcome = fetcher.OutcomeFetchFailed
+			errs = append(errs, fmt.Errorf("lyrics: %w", lErr))
 		}
 	}
+
+	if wantArtwork {
+		artwork, aErr := af.Fetch(sourceTitle, tags.Artist, tags.Album)
+		if aErr == nil && len(artwork) > 0 {
+			updates.Artwork = artwork
+			msg.ArtworkOutcome = fetcher.OutcomeUpdated
+		} else if errors.Is(aErr, fetcher.ErrNotFound) || (aErr == nil && len(artwork) == 0) {
+			msg.ArtworkOutcome = fetcher.OutcomeUnavailable
+		} else {
+			msg.ArtworkOutcome = fetcher.OutcomeFetchFailed
+			errs = append(errs, fmt.Errorf("artwork: %w", aErr))
+		}
+	}
+
+	if updates.Lyrics != "" || len(updates.Artwork) > 0 {
+		if wErr := te.EditTags(filePath, updates); wErr != nil {
+			if msg.LyricsOutcome == fetcher.OutcomeUpdated {
+				msg.LyricsOutcome = fetcher.OutcomeWriteFailed
+			}
+			if msg.ArtworkOutcome == fetcher.OutcomeUpdated {
+				msg.ArtworkOutcome = fetcher.OutcomeWriteFailed
+			}
+			errs = append(errs, fmt.Errorf("write: %w", wErr))
+		}
+	}
+
+	if len(errs) > 0 {
+		msg.Error = errors.Join(errs...)
+		msg.Success = false
+		return msg
+	}
+
+	if msg.LyricsOutcome == fetcher.OutcomeUpdated || msg.ArtworkOutcome == fetcher.OutcomeUpdated {
+		msg.Success = true
+		return msg
+	}
+
+	msg.Unavailable = true
+	return msg
 }

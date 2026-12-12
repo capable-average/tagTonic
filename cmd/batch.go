@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,7 +34,13 @@ var batchCmd = &cobra.Command{
 	Use:   "batch",
 	Short: "Batch process MP3 files",
 	Long: `Process multiple MP3 files in a directory.
-	
+
+Exit codes:
+  0  All files processed without operational errors (including files with
+     existing metadata or metadata genuinely unavailable from providers).
+  1  One or more operational errors occurred (invalid arguments, file
+     read/write failures, or provider/network/parse errors).
+
 Examples:
   tagTonic batch --dir ./music/ --lyrics --artwork
   tagTonic batch --dir ./music/ --pattern "*.mp3" --lyrics
@@ -82,8 +90,12 @@ Examples:
 			bar.Finish()
 		}
 
-		logrus.Infof("Batch complete: processed=%d updated=%d skipped=%d errors=%d",
-			stats.processed, stats.updated, stats.skipped, stats.errors)
+		logrus.Infof("Batch complete: processed=%d updated=%d skipped=%d unavailable=%d errors=%d",
+			stats.processed, stats.updated, stats.skipped, stats.unavailable, stats.errors)
+
+		if stats.errors > 0 {
+			os.Exit(1)
+		}
 	},
 }
 
@@ -132,11 +144,12 @@ func findMP3Files(dir, pattern string, recursive bool) ([]string, error) {
 }
 
 type BatchStats struct {
-	processed int
-	updated   int
-	skipped   int
-	errors    int
-	mu        sync.Mutex
+	processed   int
+	updated     int
+	skipped     int
+	unavailable int
+	errors      int
+	mu          sync.Mutex
 }
 
 func (s *BatchStats) incrementProcessed() {
@@ -157,6 +170,12 @@ func (s *BatchStats) incrementSkipped() {
 	s.mu.Unlock()
 }
 
+func (s *BatchStats) incrementUnavailable() {
+	s.mu.Lock()
+	s.unavailable++
+	s.mu.Unlock()
+}
+
 func (s *BatchStats) incrementErrors() {
 	s.mu.Lock()
 	s.errors++
@@ -168,10 +187,43 @@ type FileJob struct {
 }
 
 type FileResult struct {
-	filepath string
-	success  bool
-	updated  bool
-	error    error
+	filepath       string
+	lyricsOutcome  fetcher.MetadataOutcome
+	artworkOutcome fetcher.MetadataOutcome
+	readErr        error
+	writeErr       error
+	lyricsErr      error
+	artworkErr     error
+}
+
+func (r FileResult) hasOperationalError() bool {
+	return r.readErr != nil || r.writeErr != nil ||
+		r.lyricsOutcome.IsFailure() || r.artworkOutcome.IsFailure()
+}
+
+func (r FileResult) wasUpdated() bool {
+	return r.lyricsOutcome == fetcher.OutcomeUpdated || r.artworkOutcome == fetcher.OutcomeUpdated
+}
+
+func (r FileResult) hasUnavailable() bool {
+	return r.lyricsOutcome == fetcher.OutcomeUnavailable || r.artworkOutcome == fetcher.OutcomeUnavailable
+}
+
+func (r FileResult) combinedError() error {
+	var errs []error
+	if r.readErr != nil {
+		errs = append(errs, fmt.Errorf("read: %w", r.readErr))
+	}
+	if r.lyricsOutcome.IsFailure() && r.lyricsErr != nil {
+		errs = append(errs, fmt.Errorf("lyrics: %w", r.lyricsErr))
+	}
+	if r.artworkOutcome.IsFailure() && r.artworkErr != nil {
+		errs = append(errs, fmt.Errorf("artwork: %w", r.artworkErr))
+	}
+	if r.writeErr != nil {
+		errs = append(errs, fmt.Errorf("write: %w", r.writeErr))
+	}
+	return errors.Join(errs...)
 }
 
 func processBatchConcurrently(files []string, numWorkers int, bar *progressbar.ProgressBar) *BatchStats {
@@ -224,19 +276,33 @@ func processBatchConcurrently(files []string, numWorkers int, bar *progressbar.P
 			bar.Add(1)
 		}
 
-		if result.error != nil {
+		if result.hasOperationalError() {
 			stats.incrementErrors()
+			if result.wasUpdated() {
+				// Partial success: at least one requested field was written,
+				// but another failed operationally.
+				stats.incrementUpdated()
+			}
 			if bar != nil {
 				bar.Describe(filepath.Base(result.filepath) + " - ERROR")
 			} else {
-				logrus.Errorf("Failed to process %s: %v", filepath.Base(result.filepath), result.error)
+				logrus.Errorf("Failed to process %s: %v", filepath.Base(result.filepath), result.combinedError())
 			}
-		} else if result.updated {
+		} else if result.wasUpdated() {
 			stats.incrementUpdated()
 			if bar != nil && logrus.GetLevel() >= logrus.DebugLevel {
 				bar.Describe(filepath.Base(result.filepath) + " - UPDATED")
 			} else if bar == nil {
-				logrus.Infof("Updated: %s", filepath.Base(result.filepath))
+				logrus.Infof("Updated: %s (lyrics=%s, artwork=%s)",
+					filepath.Base(result.filepath), result.lyricsOutcome, result.artworkOutcome)
+			}
+		} else if result.hasUnavailable() {
+			stats.incrementUnavailable()
+			if bar != nil && logrus.GetLevel() >= logrus.DebugLevel {
+				bar.Describe(filepath.Base(result.filepath) + " - UNAVAILABLE")
+			} else if bar == nil {
+				logrus.Infof("Unavailable: %s (lyrics=%s, artwork=%s)",
+					filepath.Base(result.filepath), result.lyricsOutcome, result.artworkOutcome)
 			}
 		} else {
 			stats.incrementSkipped()
@@ -270,18 +336,22 @@ func worker(ctx context.Context, jobs <-chan FileJob, results chan<- FileResult,
 		case <-ctx.Done():
 			return
 		default:
-			result := processFile(job.filepath, editor, lyricsFetcher, artworkFetcher)
+			result := processFile(job.filepath, editor, lyricsFetcher, artworkFetcher, batchLyrics, batchArtwork, batchForce)
 			results <- result
 		}
 	}
 }
 
-func processFile(filePath string, editor mp3.TagEditor, lyricsFetcher fetcher.LyricsFetcher, artworkFetcher fetcher.ArtworkFetcher) FileResult {
-	result := FileResult{filepath: filePath}
+func processFile(filePath string, editor mp3.TagEditor, lyricsFetcher fetcher.LyricsFetcher, artworkFetcher fetcher.ArtworkFetcher, wantLyrics, wantArtwork, force bool) FileResult {
+	result := FileResult{
+		filepath:       filePath,
+		lyricsOutcome:  fetcher.OutcomeNotRequested,
+		artworkOutcome: fetcher.OutcomeNotRequested,
+	}
 
 	tags, err := editor.ReadTags(filePath)
 	if err != nil {
-		result.error = err
+		result.readErr = err
 		return result
 	}
 
@@ -294,58 +364,78 @@ func processFile(filePath string, editor mp3.TagEditor, lyricsFetcher fetcher.Ly
 	}
 	sourceArtist := tags.Artist
 
-	var lyricsWg sync.WaitGroup
+	var fetchWg sync.WaitGroup
 	var lyricsResult string
 	var lyricsError error
 	var artworkResult []byte
 	var artworkError error
 
-	if batchLyrics {
-		if tags.Lyrics != "" && !batchForce {
+	if wantLyrics {
+		if tags.Lyrics != "" && !force {
+			result.lyricsOutcome = fetcher.OutcomeAlreadyPresent
 			logrus.Debugf("Lyrics already present for %s (skip; --force to overwrite)", filepath.Base(filePath))
 		} else {
-			lyricsWg.Add(1)
+			fetchWg.Add(1)
 			go func() {
-				defer lyricsWg.Done()
+				defer fetchWg.Done()
 				lyricsResult, lyricsError = lyricsFetcher.Fetch(sourceTitle, sourceArtist)
 			}()
 		}
 	}
 
-	if batchArtwork {
-		if len(tags.Artwork) > 0 && !batchForce {
+	if wantArtwork {
+		if len(tags.Artwork) > 0 && !force {
+			result.artworkOutcome = fetcher.OutcomeAlreadyPresent
 			logrus.Debugf("Artwork already present for %s (skip; --force to overwrite)", filepath.Base(filePath))
 		} else {
-			lyricsWg.Add(1)
+			fetchWg.Add(1)
 			go func() {
-				defer lyricsWg.Done()
+				defer fetchWg.Done()
 				artworkResult, artworkError = artworkFetcher.Fetch(sourceTitle, sourceArtist, tags.Album)
 			}()
 		}
 	}
 
-	lyricsWg.Wait()
+	fetchWg.Wait()
 
-	if batchLyrics && lyricsError == nil && lyricsResult != "" {
-		updates.Lyrics = lyricsResult
-	} else if batchLyrics && lyricsError != nil {
-		logrus.Debugf("Failed to fetch lyrics for %s: %v", filepath.Base(filePath), lyricsError)
+	if wantLyrics && result.lyricsOutcome != fetcher.OutcomeAlreadyPresent {
+		if lyricsError == nil && lyricsResult != "" {
+			updates.Lyrics = lyricsResult
+			result.lyricsOutcome = fetcher.OutcomeUpdated
+		} else if errors.Is(lyricsError, fetcher.ErrNotFound) || (lyricsError == nil && lyricsResult == "") {
+			result.lyricsOutcome = fetcher.OutcomeUnavailable
+			result.lyricsErr = lyricsError
+		} else {
+			result.lyricsOutcome = fetcher.OutcomeFetchFailed
+			result.lyricsErr = lyricsError
+		}
 	}
 
-	if batchArtwork && artworkError == nil && artworkResult != nil {
-		updates.Artwork = artworkResult
-	} else if batchArtwork && artworkError != nil {
-		logrus.Debugf("Failed to fetch artwork for %s: %v", filepath.Base(filePath), artworkError)
+	if wantArtwork && result.artworkOutcome != fetcher.OutcomeAlreadyPresent {
+		if artworkError == nil && len(artworkResult) > 0 {
+			updates.Artwork = artworkResult
+			result.artworkOutcome = fetcher.OutcomeUpdated
+		} else if errors.Is(artworkError, fetcher.ErrNotFound) || (artworkError == nil && len(artworkResult) == 0) {
+			result.artworkOutcome = fetcher.OutcomeUnavailable
+			result.artworkErr = artworkError
+		} else {
+			result.artworkOutcome = fetcher.OutcomeFetchFailed
+			result.artworkErr = artworkError
+		}
 	}
 
-	if updates.Lyrics != "" || updates.Artwork != nil {
+	if updates.Lyrics != "" || len(updates.Artwork) > 0 {
 		if err := editor.EditTags(filePath, updates); err != nil {
-			result.error = err
+			result.writeErr = err
+			if result.lyricsOutcome == fetcher.OutcomeUpdated {
+				result.lyricsOutcome = fetcher.OutcomeWriteFailed
+			}
+			if result.artworkOutcome == fetcher.OutcomeUpdated {
+				result.artworkOutcome = fetcher.OutcomeWriteFailed
+			}
 			return result
 		}
-		result.updated = true
 	}
 
-	result.success = true
 	return result
 }

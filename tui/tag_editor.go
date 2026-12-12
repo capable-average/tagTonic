@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"bytes"
 	"fmt"
 	"strconv"
 	"tagTonic/mp3"
@@ -224,13 +225,19 @@ func (te *TagEditor) SaveTags(filePath string) error {
 	}
 
 	updates := mp3.TagUpdates{
-		Title:   te.currentTags.Title,
-		Artist:  te.currentTags.Artist,
-		Album:   te.currentTags.Album,
-		Genre:   te.currentTags.Genre,
-		Year:    te.currentTags.Year,
-		Lyrics:  te.currentTags.Lyrics,
-		Artwork: te.currentTags.Artwork,
+		Title:  te.currentTags.Title,
+		Artist: te.currentTags.Artist,
+		Album:  te.currentTags.Album,
+		Genre:  te.currentTags.Genre,
+		Year:   te.currentTags.Year,
+		Lyrics: te.currentTags.Lyrics,
+	}
+	if te.originalTags == nil || !bytes.Equal(te.currentTags.Artwork, te.originalTags.Artwork) {
+		if len(te.currentTags.Artwork) == 0 && te.originalTags != nil && len(te.originalTags.Artwork) > 0 {
+			updates.ClearArtwork = true
+		} else {
+			updates.Artwork = te.currentTags.Artwork
+		}
 	}
 
 	err := te.tagEditor.EditTags(filePath, updates)

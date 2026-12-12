@@ -3,13 +3,17 @@ package fetcher
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
+	"unicode"
+
+	"github.com/h2non/filetype"
 )
 
 type ArtworkFetcher interface {
@@ -17,138 +21,213 @@ type ArtworkFetcher interface {
 }
 
 type artworkFetcher struct {
-	client *http.Client
+	client        *http.Client
+	deezerBaseURL string
+	itunesBaseURL string
+	mbBaseURL     string
+	caaBaseURL    string
 }
 
 func NewArtworkFetcher() ArtworkFetcher {
 	return &artworkFetcher{
-		client: &http.Client{Timeout: 15 * time.Second},
+		client:        &http.Client{Timeout: 15 * time.Second},
+		deezerBaseURL: "https://api.deezer.com",
+		itunesBaseURL: "https://itunes.apple.com",
+		mbBaseURL:     "https://musicbrainz.org",
+		caaBaseURL:    "https://coverartarchive.org",
 	}
+}
+
+type artworkCandidate struct {
+	source       string
+	providerRank int // deterministic tie-breaker when scores are equal
+	score        float64
+	urls         []string
 }
 
 func (af *artworkFetcher) Fetch(title, artist, album string) ([]byte, error) {
-	if title == "" && artist == "" && album == "" {
+	if strings.TrimSpace(title) == "" && strings.TrimSpace(artist) == "" && strings.TrimSpace(album) == "" {
 		return nil, fmt.Errorf("at least one of title, artist, or album is required")
 	}
 
-	sources := []func(string, string, string) ([]byte, error){
-		af.fetchFromDeezer,
-		af.fetchFromITunes,
-		af.fetchFromMusicBrainz,
+	type providerFn func(string, string, string) ([]artworkCandidate, error)
+	sources := []struct {
+		name string
+		fn   providerFn
+	}{
+		{"musicbrainz", af.searchMusicBrainz},
+		{"itunes", af.searchITunes},
+		{"deezer", af.searchDeezer},
 	}
 
-	if artwork := af.fetchConcurrently(title, artist, album, sources); len(artwork) > 0 {
-		return artwork, nil
-	}
-
-	return nil, fmt.Errorf("failed to fetch artwork from free sources")
-}
-
-func (af *artworkFetcher) fetchConcurrently(title, artist, album string, sources []func(string, string, string) ([]byte, error)) []byte {
-	type result struct {
-		artwork []byte
-		err     error
-	}
-
-	results := make(chan result, len(sources))
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	for _, source := range sources {
-		go func(src func(string, string, string) ([]byte, error)) {
-			artwork, err := src(title, artist, album)
+	type providerResult struct {
+		source     string
+		candidates []artworkCandidate
+		err        error
+	}
+
+	results := make(chan providerResult, len(sources))
+	for _, s := range sources {
+		go func(name string, fn providerFn) {
+			cands, err := fn(title, artist, album)
 			select {
-			case results <- result{artwork: artwork, err: err}:
+			case results <- providerResult{source: name, candidates: cands, err: err}:
 			case <-ctx.Done():
 			}
-		}(source)
+		}(s.name, s.fn)
 	}
+
+	var allCandidates []artworkCandidate
+	var firstOpErr error
 
 	for i := 0; i < len(sources); i++ {
 		select {
 		case res := <-results:
-			if res.err == nil && len(res.artwork) > 0 {
-				return res.artwork
+			if res.err != nil {
+				if !errors.Is(res.err, ErrNotFound) && firstOpErr == nil {
+					firstOpErr = fmt.Errorf("%s: %w", res.source, res.err)
+				}
+				continue
 			}
+			allCandidates = append(allCandidates, res.candidates...)
 		case <-ctx.Done():
-			return nil
+			if firstOpErr == nil {
+				firstOpErr = ctx.Err()
+			}
 		}
 	}
 
-	return nil
+	if len(allCandidates) == 0 {
+		if firstOpErr != nil {
+			return nil, fmt.Errorf("failed to fetch artwork: %w", firstOpErr)
+		}
+		return nil, fmt.Errorf("%w: no matching artwork found", ErrNotFound)
+	}
+
+	sort.SliceStable(allCandidates, func(i, j int) bool {
+		if allCandidates[i].score != allCandidates[j].score {
+			return allCandidates[i].score > allCandidates[j].score
+		}
+		return allCandidates[i].providerRank < allCandidates[j].providerRank
+	})
+
+	var downloadErr error
+	for _, cand := range allCandidates {
+		for _, u := range cand.urls {
+			if u == "" {
+				continue
+			}
+			data, err := af.downloadImage(u)
+			if err == nil && len(data) > 0 && filetype.IsImage(data) {
+				return data, nil
+			}
+			if err != nil && !errors.Is(err, ErrNotFound) && downloadErr == nil {
+				downloadErr = err
+			}
+		}
+	}
+
+	if downloadErr != nil {
+		return nil, fmt.Errorf("failed to download matched artwork: %w", downloadErr)
+	}
+	return nil, fmt.Errorf("%w: matched releases had no downloadable artwork", ErrNotFound)
 }
 
-func (af *artworkFetcher) fetchFromMusicBrainz(title, artist, album string) ([]byte, error) {
+func (af *artworkFetcher) searchMusicBrainz(title, artist, album string) ([]artworkCandidate, error) {
 	searchRelease := strings.TrimSpace(album)
 	if searchRelease == "" {
 		searchRelease = strings.TrimSpace(title)
 	}
 	if searchRelease == "" {
-		return nil, fmt.Errorf("no release term")
+		return nil, fmt.Errorf("%w: no release term", ErrNotFound)
 	}
 
-	queryParts := []string{}
-	if artist != "" {
+	var queryParts []string
+	if strings.TrimSpace(artist) != "" {
 		queryParts = append(queryParts, fmt.Sprintf("artist:\"%s\"", sanitizeMBQuery(artist)))
 	}
-	if searchRelease != "" {
-		queryParts = append(queryParts, fmt.Sprintf("release:\"%s\"", sanitizeMBQuery(searchRelease)))
-	}
+	queryParts = append(queryParts, fmt.Sprintf("release:\"%s\"", sanitizeMBQuery(searchRelease)))
 	query := strings.Join(queryParts, " AND ")
-	mbURL := fmt.Sprintf("https://musicbrainz.org/ws/2/release/?query=%s&fmt=json&limit=1", url.QueryEscape(query))
+	mbURL := fmt.Sprintf("%s/ws/2/release/?query=%s&fmt=json&limit=5", af.mbBaseURL, url.QueryEscape(query))
 
 	req, err := http.NewRequest("GET", mbURL, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "tagTonic/1.0 (https://github.com/sk-pathak/tagTonic)")
+	req.Header.Set("User-Agent", "tagTonic/1.0 (https://github.com/capable-average/tagTonic)")
 
 	resp, err := af.client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("musicbrainz status %d", resp.StatusCode)
+
+	if err := checkHTTPStatus(resp, "musicbrainz"); err != nil {
+		return nil, err
 	}
-	body, err := io.ReadAll(resp.Body)
+
+	body, err := readBoundedBody(resp.Body, maxAPIResponseBytes)
 	if err != nil {
 		return nil, err
 	}
+
 	var mb struct {
 		Releases []struct {
-			ID string `json:"id"`
+			ID           string `json:"id"`
+			Title        string `json:"title"`
+			ArtistCredit []struct {
+				Name   string `json:"name"`
+				Artist struct {
+					Name string `json:"name"`
+				} `json:"artist"`
+			} `json:"artist-credit"`
 		} `json:"releases"`
 	}
 	if err := json.Unmarshal(body, &mb); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to parse musicbrainz response: %w", err)
 	}
-	if len(mb.Releases) == 0 || mb.Releases[0].ID == "" {
-		return nil, fmt.Errorf("no release match")
+	if len(mb.Releases) == 0 {
+		return nil, fmt.Errorf("%w: no release match", ErrNotFound)
 	}
-	releaseID := mb.Releases[0].ID
 
-	attempts := []string{
-		fmt.Sprintf("https://coverartarchive.org/release/%s/front-500", releaseID),
-		fmt.Sprintf("https://coverartarchive.org/release/%s/front", releaseID),
-	}
-	for _, u := range attempts {
-		imgReq, _ := http.NewRequest("GET", u, nil)
-		imgReq.Header.Set("User-Agent", "tagTonic/1.0 (https://github.com/sk-pathak/tagTonic)")
-		imgResp, err := af.client.Do(imgReq)
-		if err != nil {
+	var candidates []artworkCandidate
+	for _, rel := range mb.Releases {
+		if rel.ID == "" {
 			continue
 		}
-		if imgResp.StatusCode == http.StatusOK {
-			data, _ := io.ReadAll(imgResp.Body)
-			imgResp.Body.Close()
-			if len(data) > 0 {
-				return data, nil
+		var candArtistParts []string
+		for _, ac := range rel.ArtistCredit {
+			name := ac.Name
+			if name == "" {
+				name = ac.Artist.Name
+			}
+			if name != "" {
+				candArtistParts = append(candArtistParts, name)
 			}
 		}
-		imgResp.Body.Close()
+		candArtist := strings.Join(candArtistParts, " ")
+		score, ok := scoreArtworkCandidate(title, artist, album, candArtist, rel.Title, rel.Title)
+		if !ok {
+			continue
+		}
+		candidates = append(candidates, artworkCandidate{
+			source:       "musicbrainz",
+			providerRank: 1,
+			score:        score,
+			urls: []string{
+				fmt.Sprintf("%s/release/%s/front-500", af.caaBaseURL, rel.ID),
+				fmt.Sprintf("%s/release/%s/front", af.caaBaseURL, rel.ID),
+			},
+		})
 	}
-	return nil, fmt.Errorf("no cover art via musicbrainz")
+
+	if len(candidates) == 0 {
+		return nil, fmt.Errorf("%w: no confident musicbrainz match", ErrNotFound)
+	}
+	return candidates, nil
 }
 
 func sanitizeMBQuery(s string) string {
@@ -157,22 +236,17 @@ func sanitizeMBQuery(s string) string {
 	return s
 }
 
-func (af *artworkFetcher) fetchFromITunes(title, artist, album string) ([]byte, error) {
-	clean := func(s string) string {
-		s = strings.TrimSpace(s)
-		re := regexp.MustCompile(`(?i)\s*[\[(].*?[\])]`)
-		s = re.ReplaceAllString(s, "")
-		s = strings.Join(strings.Fields(s), " ")
-		return s
-	}
-	searchTerm := fmt.Sprintf("%s %s", clean(artist), clean(album))
-	searchTerm = strings.TrimSpace(searchTerm)
+func (af *artworkFetcher) searchITunes(title, artist, album string) ([]artworkCandidate, error) {
+	searchTerm := strings.TrimSpace(fmt.Sprintf("%s %s", cleanSearchQuery(artist), cleanSearchQuery(album)))
 	if searchTerm == "" {
-		searchTerm = clean(title)
+		searchTerm = cleanSearchQuery(title)
+	}
+	if searchTerm == "" {
+		return nil, fmt.Errorf("%w: empty search term", ErrNotFound)
 	}
 
-	searchURL := fmt.Sprintf("https://itunes.apple.com/search?term=%s&entity=album&limit=1",
-		url.QueryEscape(searchTerm))
+	searchURL := fmt.Sprintf("%s/search?term=%s&entity=album&limit=5",
+		af.itunesBaseURL, url.QueryEscape(searchTerm))
 
 	req, err := http.NewRequest("GET", searchURL, nil)
 	if err != nil {
@@ -185,11 +259,11 @@ func (af *artworkFetcher) fetchFromITunes(title, artist, album string) ([]byte, 
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("iTunes API returned status: %d", resp.StatusCode)
+	if err := checkHTTPStatus(resp, "iTunes"); err != nil {
+		return nil, err
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBoundedBody(resp.Body, maxAPIResponseBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -197,8 +271,10 @@ func (af *artworkFetcher) fetchFromITunes(title, artist, album string) ([]byte, 
 	var response struct {
 		ResultCount int `json:"resultCount"`
 		Results     []struct {
-			ArtworkURL100 string `json:"artworkUrl100"`
-			ArtworkURL60  string `json:"artworkUrl60"`
+			ArtistName     string `json:"artistName"`
+			CollectionName string `json:"collectionName"`
+			ArtworkURL100  string `json:"artworkUrl100"`
+			ArtworkURL60   string `json:"artworkUrl60"`
 		} `json:"results"`
 	}
 
@@ -207,72 +283,59 @@ func (af *artworkFetcher) fetchFromITunes(title, artist, album string) ([]byte, 
 	}
 
 	if response.ResultCount == 0 || len(response.Results) == 0 {
-		return nil, fmt.Errorf("no results found in iTunes")
+		return nil, fmt.Errorf("%w: no results found in iTunes", ErrNotFound)
 	}
 
-	result := response.Results[0]
+	var candidates []artworkCandidate
+	for _, res := range response.Results {
+		artworkURL := res.ArtworkURL100
+		if artworkURL == "" {
+			artworkURL = res.ArtworkURL60
+		}
+		if artworkURL == "" {
+			continue
+		}
 
-	artworkURL := result.ArtworkURL100
-	if artworkURL == "" {
-		artworkURL = result.ArtworkURL60
+		score, ok := scoreArtworkCandidate(title, artist, album, res.ArtistName, res.CollectionName, res.CollectionName)
+		if !ok {
+			continue
+		}
+
+		largerURL := strings.Replace(artworkURL, "100x100", "500x500", 1)
+		if largerURL == artworkURL {
+			largerURL = strings.Replace(artworkURL, "60x60", "500x500", 1)
+		}
+
+		urls := []string{largerURL}
+		if largerURL != artworkURL {
+			urls = append(urls, artworkURL)
+		}
+
+		candidates = append(candidates, artworkCandidate{
+			source:       "itunes",
+			providerRank: 2,
+			score:        score,
+			urls:         urls,
+		})
 	}
 
-	if artworkURL == "" {
-		return nil, fmt.Errorf("no artwork URL found in iTunes result")
+	if len(candidates) == 0 {
+		return nil, fmt.Errorf("%w: no confident iTunes match", ErrNotFound)
 	}
-
-	largerURL := strings.Replace(artworkURL, "100x100", "500x500", 1)
-	if largerURL == artworkURL {
-		largerURL = strings.Replace(artworkURL, "60x60", "500x500", 1)
-	}
-
-	if largerArtwork, err := af.downloadImage(largerURL); err == nil && len(largerArtwork) > 0 {
-		return largerArtwork, nil
-	}
-
-	return af.downloadImage(artworkURL)
+	return candidates, nil
 }
 
-func (af *artworkFetcher) downloadImage(url string) ([]byte, error) {
-	req, err := http.NewRequest("GET", url, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	resp, err := af.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to download image: status %d", resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	return body, nil
-}
-
-func (af *artworkFetcher) fetchFromDeezer(title, artist, album string) ([]byte, error) {
-	clean := func(s string) string {
-		s = strings.TrimSpace(s)
-		re := regexp.MustCompile(`(?i)\s*[\[(].*?[\])]`)
-		s = re.ReplaceAllString(s, "")
-		s = strings.Join(strings.Fields(s), " ")
-		return s
-	}
-	searchTerm := fmt.Sprintf("%s %s", clean(artist), clean(album))
-	searchTerm = strings.TrimSpace(searchTerm)
+func (af *artworkFetcher) searchDeezer(title, artist, album string) ([]artworkCandidate, error) {
+	searchTerm := strings.TrimSpace(fmt.Sprintf("%s %s", cleanSearchQuery(artist), cleanSearchQuery(album)))
 	if searchTerm == "" {
-		searchTerm = clean(title)
+		searchTerm = cleanSearchQuery(title)
+	}
+	if searchTerm == "" {
+		return nil, fmt.Errorf("%w: empty search term", ErrNotFound)
 	}
 
-	searchURL := fmt.Sprintf("https://api.deezer.com/search?q=%s",
-		url.QueryEscape(searchTerm))
+	searchURL := fmt.Sprintf("%s/search?q=%s&limit=5",
+		af.deezerBaseURL, url.QueryEscape(searchTerm))
 
 	req, err := http.NewRequest("GET", searchURL, nil)
 	if err != nil {
@@ -285,18 +348,23 @@ func (af *artworkFetcher) fetchFromDeezer(title, artist, album string) ([]byte, 
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("deezer API returned status: %d", resp.StatusCode)
+	if err := checkHTTPStatus(resp, "deezer"); err != nil {
+		return nil, err
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBoundedBody(resp.Body, maxAPIResponseBytes)
 	if err != nil {
 		return nil, err
 	}
 
 	var response struct {
 		Data []struct {
+			Title  string `json:"title"`
+			Artist struct {
+				Name string `json:"name"`
+			} `json:"artist"`
 			Album struct {
+				Title       string `json:"title"`
 				Cover       string `json:"cover"`
 				CoverMedium string `json:"cover_medium"`
 				CoverBig    string `json:"cover_big"`
@@ -310,24 +378,242 @@ func (af *artworkFetcher) fetchFromDeezer(title, artist, album string) ([]byte, 
 	}
 
 	if len(response.Data) == 0 {
-		return nil, fmt.Errorf("no results found in Deezer")
+		return nil, fmt.Errorf("%w: no results found in Deezer", ErrNotFound)
 	}
 
-	result := response.Data[0]
-	coverURL := result.Album.CoverXL
-	if coverURL == "" {
-		coverURL = result.Album.CoverBig
-	}
-	if coverURL == "" {
-		coverURL = result.Album.CoverMedium
-	}
-	if coverURL == "" {
-		coverURL = result.Album.Cover
+	var candidates []artworkCandidate
+	for _, res := range response.Data {
+		urls := []string{
+			res.Album.CoverXL,
+			res.Album.CoverBig,
+			res.Album.CoverMedium,
+			res.Album.Cover,
+		}
+		hasURL := false
+		for _, u := range urls {
+			if u != "" {
+				hasURL = true
+				break
+			}
+		}
+		if !hasURL {
+			continue
+		}
+
+		score, ok := scoreArtworkCandidate(title, artist, album, res.Artist.Name, res.Album.Title, res.Title)
+		if !ok {
+			continue
+		}
+
+		candidates = append(candidates, artworkCandidate{
+			source:       "deezer",
+			providerRank: 3,
+			score:        score,
+			urls:         urls,
+		})
 	}
 
-	if coverURL == "" {
-		return nil, fmt.Errorf("no artwork URL found in Deezer result")
+	if len(candidates) == 0 {
+		return nil, fmt.Errorf("%w: no confident Deezer match", ErrNotFound)
+	}
+	return candidates, nil
+}
+
+func (af *artworkFetcher) downloadImage(imageURL string) ([]byte, error) {
+	req, err := http.NewRequest("GET", imageURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "tagTonic/1.0 (https://github.com/capable-average/tagTonic)")
+
+	resp, err := af.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if err := checkHTTPStatus(resp, "artwork download"); err != nil {
+		return nil, err
 	}
 
-	return af.downloadImage(coverURL)
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if ct != "" && !strings.HasPrefix(ct, "image/") && !strings.HasPrefix(ct, "application/octet-stream") {
+		return nil, fmt.Errorf("unexpected artwork content-type: %s", ct)
+	}
+
+	body, err := readBoundedBody(resp.Body, maxArtworkDownloadBytes)
+	if err != nil {
+		return nil, err
+	}
+
+	if !filetype.IsImage(body) {
+		return nil, fmt.Errorf("downloaded payload is not a valid image")
+	}
+
+	return body, nil
+}
+
+var (
+	bracketedRe = regexp.MustCompile(`\s*[\[(].*?[\])]`)
+	editionRe   = regexp.MustCompile(`(?i)\b(remaster(?:ed)?|deluxe|expanded|anniversary|special\s+edition|bonus\s+track|live|karaoke|tribute|instrumental|remix(?:es)?|mono|stereo)\b`)
+)
+
+func cleanSearchQuery(s string) string {
+	s = strings.TrimSpace(s)
+	s = bracketedRe.ReplaceAllString(s, "")
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// normalizeMetadata performs conservative normalization: lowercase, '&' -> 'and',
+// strip punctuation, collapse whitespace.
+func normalizeMetadata(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.ReplaceAll(s, "&", " and ")
+	var b strings.Builder
+	b.Grow(len(s))
+	lastSpace := false
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+			lastSpace = false
+		} else if !lastSpace {
+			b.WriteByte(' ')
+			lastSpace = true
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func stripEditionSuffix(s string) string {
+	cleaned := bracketedRe.ReplaceAllString(s, "")
+	return normalizeMetadata(cleaned)
+}
+
+func tokenOverlapScore(a, b string) float64 {
+	if a == "" || b == "" {
+		return 0
+	}
+	if a == b {
+		return 1.0
+	}
+
+	tokA := strings.Fields(a)
+	tokB := strings.Fields(b)
+	if len(tokA) == 0 || len(tokB) == 0 {
+		return 0
+	}
+
+	setB := make(map[string]struct{}, len(tokB))
+	for _, t := range tokB {
+		setB[t] = struct{}{}
+	}
+
+	matches := 0
+	for _, t := range tokA {
+		if _, ok := setB[t]; ok {
+			matches++
+		}
+	}
+
+	if matches == 0 {
+		return 0
+	}
+
+	// Symmetric Dice-like overlap over token sets.
+	return float64(2*matches) / float64(len(tokA)+len(tokB))
+}
+
+func bestFieldScore(query, candidate string) float64 {
+	qNorm := normalizeMetadata(query)
+	cNorm := normalizeMetadata(candidate)
+	if qNorm == "" || cNorm == "" {
+		return 0
+	}
+	if qNorm == cNorm {
+		return 1.0
+	}
+
+	rawScore := tokenOverlapScore(qNorm, cNorm)
+
+	qStripped := stripEditionSuffix(query)
+	cStripped := stripEditionSuffix(candidate)
+	if qStripped != "" && cStripped != "" && (qStripped != qNorm || cStripped != cNorm) {
+		strippedScore := tokenOverlapScore(qStripped, cStripped)
+		// Slightly discount stripped matches compared to exact edition matches.
+		strippedScore *= 0.92
+		if strippedScore > rawScore {
+			rawScore = strippedScore
+		}
+	}
+
+	return rawScore
+}
+
+func editionPenalty(query, candidate string) float64 {
+	qTags := make(map[string]struct{})
+	for _, m := range editionRe.FindAllString(strings.ToLower(query), -1) {
+		qTags[m] = struct{}{}
+	}
+	cTags := editionRe.FindAllString(strings.ToLower(candidate), -1)
+	penalty := 0.0
+	for _, m := range cTags {
+		if _, ok := qTags[m]; !ok {
+			switch m {
+			case "karaoke", "tribute":
+				penalty += 0.50
+			case "live", "instrumental", "remix", "remixes":
+				penalty += 0.25
+			default:
+				// Remastered / deluxe / etc.: small penalty so exact edition wins,
+				// but a clean remaster can still match if no exact match exists.
+				penalty += 0.06
+			}
+		}
+	}
+	return penalty
+}
+
+// scoreArtworkCandidate evaluates whether a candidate matches the requested track/album.
+// Returns (score, accepted).
+func scoreArtworkCandidate(queryTitle, queryArtist, queryAlbum, candArtist, candAlbum, candTitle string) (float64, bool) {
+	const minArtistScore = 0.60
+	const minReleaseScore = 0.60
+
+	hasArtist := strings.TrimSpace(queryArtist) != ""
+	hasAlbum := strings.TrimSpace(queryAlbum) != ""
+	hasTitle := strings.TrimSpace(queryTitle) != ""
+
+	artistScore := 1.0
+	if hasArtist {
+		artistScore = bestFieldScore(queryArtist, candArtist)
+		if artistScore < minArtistScore {
+			return 0, false
+		}
+	}
+
+	var releaseScore float64
+	if hasAlbum {
+		releaseScore = bestFieldScore(queryAlbum, candAlbum)
+		releaseScore -= editionPenalty(queryAlbum, candAlbum)
+	} else if hasTitle {
+		// Fall back to matching title against candidate album or track title.
+		sAlbum := bestFieldScore(queryTitle, candAlbum) - editionPenalty(queryTitle, candAlbum)
+		sTitle := bestFieldScore(queryTitle, candTitle) - editionPenalty(queryTitle, candTitle)
+		releaseScore = sAlbum
+		if sTitle > releaseScore {
+			releaseScore = sTitle
+		}
+	} else {
+		// Only artist provided.
+		releaseScore = 0.60
+	}
+
+	if releaseScore < minReleaseScore {
+		return 0, false
+	}
+
+	if hasArtist {
+		return artistScore*0.45 + releaseScore*0.55, true
+	}
+	return releaseScore, true
 }
