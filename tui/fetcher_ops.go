@@ -1,18 +1,25 @@
 package tui
 
 import (
-	tea "github.com/charmbracelet/bubbletea"
+	"context"
+	"strings"
 	"tagTonic/mp3"
+	"tagTonic/utils"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
-func (a *App) fetchBoth() tea.Cmd {
-	if a.currentFile == nil {
-		return nil
+func (a *App) beginSingleFetchContext() context.Context {
+	if a.fetchCancel != nil {
+		a.fetchCancel()
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.fetchCancel = cancel
+	return ctx
+}
 
+func (a *App) currentFetchMetadata() (title, artist, album string) {
 	fields := a.tagEditor.GetFields()
-	var title, artist, album string
-
 	for _, field := range fields {
 		switch field.Name {
 		case "Title":
@@ -23,10 +30,23 @@ func (a *App) fetchBoth() tea.Cmd {
 			album = field.Value
 		}
 	}
+	if strings.TrimSpace(title) == "" && a.currentFile != nil {
+		title = utils.DeriveTitleFromFilename(a.currentFile.Path)
+	}
+	return title, artist, album
+}
+
+func (a *App) fetchBoth() tea.Cmd {
+	if a.currentFile == nil {
+		return nil
+	}
+
+	ctx := a.beginSingleFetchContext()
+	title, artist, album := a.currentFetchMetadata()
 
 	cmds := []tea.Cmd{
-		a.mediaManager.FetchLyrics(title, artist),
-		a.mediaManager.FetchArtwork(title, artist, album),
+		a.mediaManager.FetchLyrics(ctx, a.currentFile.Path, title, artist),
+		a.mediaManager.FetchArtwork(ctx, a.currentFile.Path, title, artist, album),
 		a.setStatus("Fetching lyrics and artwork...", 2),
 	}
 
@@ -38,20 +58,11 @@ func (a *App) fetchLyricsOnly() tea.Cmd {
 		return nil
 	}
 
-	fields := a.tagEditor.GetFields()
-	var title, artist string
-
-	for _, field := range fields {
-		switch field.Name {
-		case "Title":
-			title = field.Value
-		case "Artist":
-			artist = field.Value
-		}
-	}
+	ctx := a.beginSingleFetchContext()
+	title, artist, _ := a.currentFetchMetadata()
 
 	return tea.Batch(
-		a.mediaManager.FetchLyrics(title, artist),
+		a.mediaManager.FetchLyrics(ctx, a.currentFile.Path, title, artist),
 		a.setStatus("Fetching lyrics...", 2),
 	)
 }
@@ -61,24 +72,21 @@ func (a *App) fetchArtworkOnly() tea.Cmd {
 		return nil
 	}
 
-	fields := a.tagEditor.GetFields()
-	var title, artist, album string
-
-	for _, field := range fields {
-		switch field.Name {
-		case "Title":
-			title = field.Value
-		case "Artist":
-			artist = field.Value
-		case "Album":
-			album = field.Value
-		}
-	}
+	ctx := a.beginSingleFetchContext()
+	title, artist, album := a.currentFetchMetadata()
 
 	return tea.Batch(
-		a.mediaManager.FetchArtwork(title, artist, album),
+		a.mediaManager.FetchArtwork(ctx, a.currentFile.Path, title, artist, album),
 		a.setStatus("Fetching artwork...", 2),
 	)
+}
+
+func (a *App) startBatchContext() {
+	if a.batchCancel != nil {
+		a.batchCancel()
+	}
+	a.batchID++
+	a.batchCtx, a.batchCancel = context.WithCancel(context.Background())
 }
 
 func (a *App) batchFetchLyrics() tea.Cmd {
@@ -87,6 +95,7 @@ func (a *App) batchFetchLyrics() tea.Cmd {
 		return a.setStatus("No files selected", 2)
 	}
 
+	a.startBatchContext()
 	a.isBatchProcessing = true
 	a.batchTotal = len(selectedFiles)
 	a.batchProcessed = 0
@@ -105,6 +114,7 @@ func (a *App) batchFetchArtwork() tea.Cmd {
 		return a.setStatus("No files selected", 2)
 	}
 
+	a.startBatchContext()
 	a.isBatchProcessing = true
 	a.batchTotal = len(selectedFiles)
 	a.batchProcessed = 0
@@ -123,6 +133,7 @@ func (a *App) batchFetchBoth() tea.Cmd {
 		return a.setStatus("No files selected", 2)
 	}
 
+	a.startBatchContext()
 	a.isBatchProcessing = true
 	a.batchTotal = len(selectedFiles)
 	a.batchProcessed = 0
@@ -149,6 +160,7 @@ func (a *App) applyBulkTags() tea.Cmd {
 		return a.setStatus("No files selected", 2)
 	}
 
+	a.startBatchContext()
 	a.isBatchProcessing = true
 	a.batchTotal = len(selectedFiles)
 	a.batchProcessed = 0

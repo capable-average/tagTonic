@@ -1,12 +1,10 @@
 package tui
 
 import (
-	"errors"
-	"fmt"
-	"strings"
+	"context"
+	"tagTonic/enrich"
 	"tagTonic/fetcher"
 	"tagTonic/mp3"
-	"tagTonic/utils"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -37,6 +35,11 @@ func (a *App) processBatchFile(filePath string, wantLyrics, wantArtwork bool) te
 	if a.config != nil {
 		geniusKey = a.config.GeniusAPIKey
 	}
+	ctx := a.batchCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	batchID := a.batchID
 
 	return func() tea.Msg {
 		te := mp3.NewTagEditor()
@@ -47,81 +50,43 @@ func (a *App) processBatchFile(filePath string, wantLyrics, wantArtwork bool) te
 			lf = fetcher.NewLyricsFetcher()
 		}
 		af := fetcher.NewArtworkFetcher()
+		svc := enrich.NewService(te, lf, af)
 
-		return runBatchFile(filePath, te, lf, af, wantLyrics, wantArtwork)
+		msg := runBatchFile(ctx, filePath, svc, enrich.Options{
+			Lyrics:  wantLyrics,
+			Artwork: wantArtwork,
+			Force:   false,
+		})
+		msg.BatchID = batchID
+		return msg
 	}
 }
 
-func runBatchFile(filePath string, te mp3.TagEditor, lf fetcher.LyricsFetcher, af fetcher.ArtworkFetcher, wantLyrics, wantArtwork bool) BatchProcessMsg {
+func runBatchFile(ctx context.Context, filePath string, svc *enrich.Service, opts enrich.Options) BatchProcessMsg {
+	res := svc.EnrichFile(ctx, filePath, opts)
 	msg := BatchProcessMsg{
-		FilePath:       filePath,
-		LyricsOutcome:  fetcher.OutcomeNotRequested,
-		ArtworkOutcome: fetcher.OutcomeNotRequested,
+		FilePath:       res.FilePath,
+		LyricsOutcome:  res.LyricsOutcome,
+		ArtworkOutcome: res.ArtworkOutcome,
 	}
 
-	tags, err := te.ReadTags(filePath)
-	if err != nil {
-		msg.Error = err
-		return msg
-	}
-
-	sourceTitle := tags.Title
-	if strings.TrimSpace(sourceTitle) == "" {
-		sourceTitle = utils.DeriveTitleFromFilename(filePath)
-	}
-
-	updates := mp3.TagUpdates{}
-	var errs []error
-
-	if wantLyrics {
-		lyrics, lErr := lf.Fetch(sourceTitle, tags.Artist)
-		if lErr == nil && lyrics != "" {
-			updates.Lyrics = lyrics
-			msg.LyricsOutcome = fetcher.OutcomeUpdated
-		} else if errors.Is(lErr, fetcher.ErrNotFound) || (lErr == nil && lyrics == "") {
-			msg.LyricsOutcome = fetcher.OutcomeUnavailable
-		} else {
-			msg.LyricsOutcome = fetcher.OutcomeFetchFailed
-			errs = append(errs, fmt.Errorf("lyrics: %w", lErr))
-		}
-	}
-
-	if wantArtwork {
-		artwork, aErr := af.Fetch(sourceTitle, tags.Artist, tags.Album)
-		if aErr == nil && len(artwork) > 0 {
-			updates.Artwork = artwork
-			msg.ArtworkOutcome = fetcher.OutcomeUpdated
-		} else if errors.Is(aErr, fetcher.ErrNotFound) || (aErr == nil && len(artwork) == 0) {
-			msg.ArtworkOutcome = fetcher.OutcomeUnavailable
-		} else {
-			msg.ArtworkOutcome = fetcher.OutcomeFetchFailed
-			errs = append(errs, fmt.Errorf("artwork: %w", aErr))
-		}
-	}
-
-	if updates.Lyrics != "" || len(updates.Artwork) > 0 {
-		if wErr := te.EditTags(filePath, updates); wErr != nil {
-			if msg.LyricsOutcome == fetcher.OutcomeUpdated {
-				msg.LyricsOutcome = fetcher.OutcomeWriteFailed
-			}
-			if msg.ArtworkOutcome == fetcher.OutcomeUpdated {
-				msg.ArtworkOutcome = fetcher.OutcomeWriteFailed
-			}
-			errs = append(errs, fmt.Errorf("write: %w", wErr))
-		}
-	}
-
-	if len(errs) > 0 {
-		msg.Error = errors.Join(errs...)
+	if res.HasOperationalError() {
+		msg.Error = res.CombinedError()
 		msg.Success = false
 		return msg
 	}
 
-	if msg.LyricsOutcome == fetcher.OutcomeUpdated || msg.ArtworkOutcome == fetcher.OutcomeUpdated {
+	if res.WasUpdated() {
 		msg.Success = true
 		return msg
 	}
 
-	msg.Unavailable = true
+	if res.HasUnavailable() {
+		msg.Unavailable = true
+		return msg
+	}
+
+	// Already present (skipped): treat as non-error completion in TUI batch.
+	msg.Success = true
 	return msg
 }

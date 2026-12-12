@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -40,24 +42,51 @@ type App struct {
 	batchFailed       int
 	batchFilePaths    []string
 	batchMode         string // "lyrics", "artwork", "both"
+	batchID           uint64
+	batchCtx          context.Context
+	batchCancel       context.CancelFunc
+
+	fetchCancel context.CancelFunc
 
 	config *config.Config
 }
 
 func NewApp(startDir string) *App {
+	return NewAppWithConfig(startDir, nil)
+}
+
+func NewAppWithConfig(startDir string, cfg *config.Config) *App {
 	cache := NewCache(50)
 
 	return &App{
 		fileBrowser:   NewFileBrowser(startDir),
 		tagEditor:     NewTagEditor(),
 		bulkTagEditor: NewBulkTagEditor(),
-		mediaManager:  NewMediaManager(cache),
+		mediaManager:  NewMediaManagerWithConfig(cache, cfg),
 		layout:        NewLayout(),
 		cache:         cache,
 		currentMode:   FileBrowserMode,
 		theme:         DefaultTheme(),
 		isLoading:     false,
+		config:        cfg,
 	}
+}
+
+func (a *App) cancelActiveOperations() {
+	if a.fetchCancel != nil {
+		a.fetchCancel()
+		a.fetchCancel = nil
+	}
+	a.cancelBatch()
+}
+
+func (a *App) cancelBatch() {
+	if a.batchCancel != nil {
+		a.batchCancel()
+		a.batchCancel = nil
+	}
+	a.batchCtx = nil
+	a.isBatchProcessing = false
 }
 
 func (a *App) Init() tea.Cmd {
@@ -98,6 +127,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case FileLoadedMsg:
+		if a.currentFile == nil || msg.FilePath != a.currentFile.Path {
+			return a, nil
+		}
 		a.tagEditor.LoadTags(msg.Tags)
 		a.isLoading = false
 
@@ -122,12 +154,20 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case FileLoadErrorMsg:
+		if a.currentFile == nil || msg.FilePath != a.currentFile.Path {
+			return a, nil
+		}
 		a.setError("Failed to read tags", msg.Error.Error())
 		a.isLoading = false
 
 	case ArtworkFetchedMsg:
+		if a.currentFile == nil || msg.FilePath != a.currentFile.Path {
+			return a, nil
+		}
 		if msg.Error != nil {
-			a.setError("Failed to fetch artwork", msg.Error.Error())
+			if !errors.Is(msg.Error, context.Canceled) {
+				a.setError("Failed to fetch artwork", msg.Error.Error())
+			}
 		} else if len(msg.Artwork) > 0 {
 			a.tagEditor.UpdateArtwork(msg.Artwork)
 
@@ -153,8 +193,13 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case LyricsFetchedMsg:
+		if a.currentFile == nil || msg.FilePath != a.currentFile.Path {
+			return a, nil
+		}
 		if msg.Error != nil {
-			a.setError("Failed to fetch lyrics", msg.Error.Error())
+			if !errors.Is(msg.Error, context.Canceled) {
+				a.setError("Failed to fetch lyrics", msg.Error.Error())
+			}
 		} else if msg.Lyrics != "" {
 			a.tagEditor.UpdateLyrics(msg.Lyrics)
 
@@ -166,6 +211,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case BatchProcessMsg:
+		if !a.isBatchProcessing || msg.BatchID != a.batchID {
+			return a, nil
+		}
 		a.batchProcessed++
 		if msg.Success {
 			a.batchSucceeded++
@@ -259,6 +307,10 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (a *App) loadFile(file *FileEntry) tea.Cmd {
+	if a.fetchCancel != nil {
+		a.fetchCancel()
+		a.fetchCancel = nil
+	}
 	a.currentFile = file
 	a.isLoading = true
 
@@ -1123,10 +1175,7 @@ func Run() error {
 		startDir = wd
 	}
 
-	app := NewApp(startDir)
-	if cfg != nil {
-		app.config = cfg
-	}
+	app := NewAppWithConfig(startDir, cfg)
 
 	p := tea.NewProgram(app, tea.WithAltScreen())
 	_, err := p.Run()

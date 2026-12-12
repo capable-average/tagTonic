@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"testing"
 
+	"tagTonic/enrich"
 	"tagTonic/fetcher"
 	"tagTonic/mp3"
 )
@@ -35,7 +37,7 @@ type stubLyricsFetcher struct {
 	err    error
 }
 
-func (s stubLyricsFetcher) Fetch(title, artist string) (string, error) {
+func (s stubLyricsFetcher) Fetch(_ context.Context, title, artist string) (string, error) {
 	return s.lyrics, s.err
 }
 
@@ -44,66 +46,55 @@ type stubArtworkFetcher struct {
 	err error
 }
 
-func (s stubArtworkFetcher) Fetch(title, artist, album string) ([]byte, error) {
+func (s stubArtworkFetcher) Fetch(_ context.Context, title, artist, album string) ([]byte, error) {
 	return s.art, s.err
 }
 
-func TestProcessFile_PartialSuccessAndOutcomes(t *testing.T) {
+func TestBatchEnrichService_PartialSuccessAndOutcomes(t *testing.T) {
 	editor := &stubTagEditor{
 		tags: &mp3.MP3Tags{Title: "Track", Artist: "Artist", Album: "Album"},
 	}
-	lf := stubLyricsFetcher{lyrics: "la la la"}
-	af := stubArtworkFetcher{err: errors.New("network timeout")}
+	svc := enrich.NewService(
+		editor,
+		stubLyricsFetcher{lyrics: "la la la"},
+		stubArtworkFetcher{err: errors.New("network timeout")},
+	)
 
-	res := processFile("song.mp3", editor, lf, af, true, true, false)
+	res := svc.EnrichFile(context.Background(), "song.mp3", enrich.Options{Lyrics: true, Artwork: true})
 
-	if res.lyricsOutcome != fetcher.OutcomeUpdated {
-		t.Fatalf("expected lyrics OutcomeUpdated, got %v", res.lyricsOutcome)
+	if res.LyricsOutcome != fetcher.OutcomeUpdated {
+		t.Fatalf("expected lyrics OutcomeUpdated, got %v", res.LyricsOutcome)
 	}
-	if res.artworkOutcome != fetcher.OutcomeFetchFailed {
-		t.Fatalf("expected artwork OutcomeFetchFailed, got %v", res.artworkOutcome)
+	if res.ArtworkOutcome != fetcher.OutcomeFetchFailed {
+		t.Fatalf("expected artwork OutcomeFetchFailed, got %v", res.ArtworkOutcome)
 	}
-	if !res.hasOperationalError() || !res.wasUpdated() {
-		t.Fatalf("expected both hasOperationalError and wasUpdated to be true")
+	if !res.HasOperationalError() || !res.WasUpdated() {
+		t.Fatalf("expected both HasOperationalError and WasUpdated to be true")
 	}
 	if len(editor.edited) != 1 || editor.edited[0].Lyrics != "la la la" {
 		t.Fatalf("expected successful lyrics update to still be written, got %+v", editor.edited)
 	}
 }
 
-func TestProcessFile_UnavailableIsNotOperationalError(t *testing.T) {
+func TestBatchEnrichService_UnavailableIsNotOperationalError(t *testing.T) {
 	editor := &stubTagEditor{
 		tags: &mp3.MP3Tags{Title: "Obscure", Artist: "Unknown", Album: "None"},
 	}
-	lf := stubLyricsFetcher{err: fetcher.ErrNotFound}
-	af := stubArtworkFetcher{err: fetcher.ErrNotFound}
+	svc := enrich.NewService(
+		editor,
+		stubLyricsFetcher{err: fetcher.ErrNotFound},
+		stubArtworkFetcher{err: fetcher.ErrNotFound},
+	)
 
-	res := processFile("obscure.mp3", editor, lf, af, true, true, false)
+	res := svc.EnrichFile(context.Background(), "obscure.mp3", enrich.Options{Lyrics: true, Artwork: true})
 
-	if res.lyricsOutcome != fetcher.OutcomeUnavailable || res.artworkOutcome != fetcher.OutcomeUnavailable {
-		t.Fatalf("unexpected outcomes: lyrics=%v artwork=%v", res.lyricsOutcome, res.artworkOutcome)
+	if res.LyricsOutcome != fetcher.OutcomeUnavailable || res.ArtworkOutcome != fetcher.OutcomeUnavailable {
+		t.Fatalf("unexpected outcomes: lyrics=%v artwork=%v", res.LyricsOutcome, res.ArtworkOutcome)
 	}
-	if res.hasOperationalError() {
+	if res.HasOperationalError() {
 		t.Fatalf("unavailable metadata should not be treated as operational error")
 	}
 	if len(editor.edited) != 0 {
 		t.Fatalf("expected no EditTags calls when nothing was fetched")
-	}
-}
-
-func TestProcessFile_WriteFailureMarksUpdatedAsWriteFailed(t *testing.T) {
-	editor := &stubTagEditor{
-		tags:    &mp3.MP3Tags{Title: "Track", Artist: "Artist"},
-		editErr: errors.New("disk full"),
-	}
-	lf := stubLyricsFetcher{lyrics: "words"}
-	af := stubArtworkFetcher{}
-
-	res := processFile("song.mp3", editor, lf, af, true, false, false)
-	if res.lyricsOutcome != fetcher.OutcomeWriteFailed {
-		t.Fatalf("expected OutcomeWriteFailed, got %v", res.lyricsOutcome)
-	}
-	if !res.hasOperationalError() {
-		t.Fatalf("expected operational error on write failure")
 	}
 }

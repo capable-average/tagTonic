@@ -29,16 +29,19 @@ type FileLoadErrorMsg struct {
 }
 
 type ArtworkFetchedMsg struct {
-	Artwork []byte
-	Error   error
+	FilePath string
+	Artwork  []byte
+	Error    error
 }
 
 type LyricsFetchedMsg struct {
-	Lyrics string
-	Error  error
+	FilePath string
+	Lyrics   string
+	Error    error
 }
 
 type BatchProcessMsg struct {
+	BatchID        uint64
 	FilePath       string
 	Success        bool
 	Unavailable    bool

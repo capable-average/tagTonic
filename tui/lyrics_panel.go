@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"tagTonic/config"
@@ -22,6 +23,10 @@ type LyricsPanel struct {
 
 func NewLyricsPanel() *LyricsPanel {
 	cfg, _ := config.LoadConfig()
+	return NewLyricsPanelWithConfig(cfg)
+}
+
+func NewLyricsPanelWithConfig(cfg *config.Config) *LyricsPanel {
 	if cfg == nil {
 		cfg = config.DefaultConfig()
 	}
@@ -167,7 +172,7 @@ func (lp *LyricsPanel) FetchLyrics(title, artist string) {
 	lp.fetchError = ""
 
 	go func() {
-		lyrics, err := lp.fetcher.Fetch(title, artist)
+		lyrics, err := lp.fetcher.Fetch(context.Background(), title, artist)
 
 		// This would normally send a message to the main app
 		// For now, we'll just store the result

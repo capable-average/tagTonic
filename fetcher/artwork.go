@@ -17,7 +17,7 @@ import (
 )
 
 type ArtworkFetcher interface {
-	Fetch(title, artist, album string) ([]byte, error)
+	Fetch(ctx context.Context, title, artist, album string) ([]byte, error)
 }
 
 type artworkFetcher struct {
@@ -45,12 +45,18 @@ type artworkCandidate struct {
 	urls         []string
 }
 
-func (af *artworkFetcher) Fetch(title, artist, album string) ([]byte, error) {
+func (af *artworkFetcher) Fetch(ctx context.Context, title, artist, album string) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(title) == "" && strings.TrimSpace(artist) == "" && strings.TrimSpace(album) == "" {
 		return nil, fmt.Errorf("at least one of title, artist, or album is required")
 	}
 
-	type providerFn func(string, string, string) ([]artworkCandidate, error)
+	type providerFn func(context.Context, string, string, string) ([]artworkCandidate, error)
 	sources := []struct {
 		name string
 		fn   providerFn
@@ -60,7 +66,7 @@ func (af *artworkFetcher) Fetch(title, artist, album string) ([]byte, error) {
 		{"deezer", af.searchDeezer},
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
 	type providerResult struct {
@@ -72,10 +78,10 @@ func (af *artworkFetcher) Fetch(title, artist, album string) ([]byte, error) {
 	results := make(chan providerResult, len(sources))
 	for _, s := range sources {
 		go func(name string, fn providerFn) {
-			cands, err := fn(title, artist, album)
+			cands, err := fn(reqCtx, title, artist, album)
 			select {
 			case results <- providerResult{source: name, candidates: cands, err: err}:
-			case <-ctx.Done():
+			case <-reqCtx.Done():
 			}
 		}(s.name, s.fn)
 	}
@@ -93,9 +99,12 @@ func (af *artworkFetcher) Fetch(title, artist, album string) ([]byte, error) {
 				continue
 			}
 			allCandidates = append(allCandidates, res.candidates...)
-		case <-ctx.Done():
+		case <-reqCtx.Done():
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			if firstOpErr == nil {
-				firstOpErr = ctx.Err()
+				firstOpErr = reqCtx.Err()
 			}
 		}
 	}
@@ -120,7 +129,10 @@ func (af *artworkFetcher) Fetch(title, artist, album string) ([]byte, error) {
 			if u == "" {
 				continue
 			}
-			data, err := af.downloadImage(u)
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			data, err := af.downloadImage(reqCtx, u)
 			if err == nil && len(data) > 0 && filetype.IsImage(data) {
 				return data, nil
 			}
@@ -136,7 +148,7 @@ func (af *artworkFetcher) Fetch(title, artist, album string) ([]byte, error) {
 	return nil, fmt.Errorf("%w: matched releases had no downloadable artwork", ErrNotFound)
 }
 
-func (af *artworkFetcher) searchMusicBrainz(title, artist, album string) ([]artworkCandidate, error) {
+func (af *artworkFetcher) searchMusicBrainz(ctx context.Context, title, artist, album string) ([]artworkCandidate, error) {
 	searchRelease := strings.TrimSpace(album)
 	if searchRelease == "" {
 		searchRelease = strings.TrimSpace(title)
@@ -153,7 +165,7 @@ func (af *artworkFetcher) searchMusicBrainz(title, artist, album string) ([]artw
 	query := strings.Join(queryParts, " AND ")
 	mbURL := fmt.Sprintf("%s/ws/2/release/?query=%s&fmt=json&limit=5", af.mbBaseURL, url.QueryEscape(query))
 
-	req, err := http.NewRequest("GET", mbURL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", mbURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -236,7 +248,7 @@ func sanitizeMBQuery(s string) string {
 	return s
 }
 
-func (af *artworkFetcher) searchITunes(title, artist, album string) ([]artworkCandidate, error) {
+func (af *artworkFetcher) searchITunes(ctx context.Context, title, artist, album string) ([]artworkCandidate, error) {
 	searchTerm := strings.TrimSpace(fmt.Sprintf("%s %s", cleanSearchQuery(artist), cleanSearchQuery(album)))
 	if searchTerm == "" {
 		searchTerm = cleanSearchQuery(title)
@@ -248,7 +260,7 @@ func (af *artworkFetcher) searchITunes(title, artist, album string) ([]artworkCa
 	searchURL := fmt.Sprintf("%s/search?term=%s&entity=album&limit=5",
 		af.itunesBaseURL, url.QueryEscape(searchTerm))
 
-	req, err := http.NewRequest("GET", searchURL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", searchURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -325,7 +337,7 @@ func (af *artworkFetcher) searchITunes(title, artist, album string) ([]artworkCa
 	return candidates, nil
 }
 
-func (af *artworkFetcher) searchDeezer(title, artist, album string) ([]artworkCandidate, error) {
+func (af *artworkFetcher) searchDeezer(ctx context.Context, title, artist, album string) ([]artworkCandidate, error) {
 	searchTerm := strings.TrimSpace(fmt.Sprintf("%s %s", cleanSearchQuery(artist), cleanSearchQuery(album)))
 	if searchTerm == "" {
 		searchTerm = cleanSearchQuery(title)
@@ -337,7 +349,7 @@ func (af *artworkFetcher) searchDeezer(title, artist, album string) ([]artworkCa
 	searchURL := fmt.Sprintf("%s/search?q=%s&limit=5",
 		af.deezerBaseURL, url.QueryEscape(searchTerm))
 
-	req, err := http.NewRequest("GET", searchURL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", searchURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -419,8 +431,8 @@ func (af *artworkFetcher) searchDeezer(title, artist, album string) ([]artworkCa
 	return candidates, nil
 }
 
-func (af *artworkFetcher) downloadImage(imageURL string) ([]byte, error) {
-	req, err := http.NewRequest("GET", imageURL, nil)
+func (af *artworkFetcher) downloadImage(ctx context.Context, imageURL string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", imageURL, nil)
 	if err != nil {
 		return nil, err
 	}

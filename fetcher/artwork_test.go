@@ -2,6 +2,7 @@ package fetcher
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -149,7 +150,7 @@ func TestArtworkFetch_SelectsByMatchQualityNotSpeed(t *testing.T) {
 		caaBaseURL:    srv.URL,
 	}
 
-	got, err := af.Fetch("One More Time", "Daft Punk", "Discovery")
+	got, err := af.Fetch(context.Background(), "One More Time", "Daft Punk", "Discovery")
 	if err != nil {
 		t.Fatalf("Fetch failed: %v", err)
 	}
@@ -172,7 +173,7 @@ func TestArtworkFetch_DistinguishesNotFoundVsOperationalError(t *testing.T) {
 		mbBaseURL:     srvNotFound.URL,
 		caaBaseURL:    srvNotFound.URL,
 	}
-	_, err := afNotFound.Fetch("Song", "Artist", "Album")
+	_, err := afNotFound.Fetch(context.Background(), "Song", "Artist", "Album")
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
 	}
@@ -189,8 +190,38 @@ func TestArtworkFetch_DistinguishesNotFoundVsOperationalError(t *testing.T) {
 		mbBaseURL:     srvErr.URL,
 		caaBaseURL:    srvErr.URL,
 	}
-	_, err = afErr.Fetch("Song", "Artist", "Album")
+	_, err = afErr.Fetch(context.Background(), "Song", "Artist", "Album")
 	if err == nil || errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected operational error (not ErrNotFound), got %v", err)
+	}
+}
+
+func TestArtworkFetch_ContextCancellationReachesHTTP(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	}))
+	defer srv.Close()
+
+	af := &artworkFetcher{
+		client:        srv.Client(),
+		deezerBaseURL: srv.URL,
+		itunesBaseURL: srv.URL,
+		mbBaseURL:     srv.URL,
+		caaBaseURL:    srv.URL,
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	_, err := af.Fetch(ctx, "Song", "Artist", "Album")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+	}
+	if time.Since(start) > 500*time.Millisecond {
+		t.Fatalf("Fetch did not abort promptly on context cancellation")
 	}
 }

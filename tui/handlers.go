@@ -11,12 +11,17 @@ func (a *App) handleKeyPress(key string) tea.Cmd {
 	// Global
 	switch key {
 	case "ctrl+c", "q":
+		a.cancelActiveOperations()
 		return tea.Quit
 	case "?":
 		return a.toggleHelp()
 	}
 
 	if key == "esc" {
+		if a.isBatchProcessing {
+			a.cancelBatch()
+			return a.setStatus("Batch cancelled", 2)
+		}
 		switch a.currentMode {
 		case SearchMode:
 			return a.handleSearchKeys(key)

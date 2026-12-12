@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"context"
+	"tagTonic/config"
 	"tagTonic/fetcher"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -15,9 +17,13 @@ type MediaManager struct {
 }
 
 func NewMediaManager(cache *Cache) *MediaManager {
+	return NewMediaManagerWithConfig(cache, nil)
+}
+
+func NewMediaManagerWithConfig(cache *Cache, cfg *config.Config) *MediaManager {
 	return &MediaManager{
 		artworkRenderer: NewArtworkRenderer(cache),
-		lyricsPanel:     NewLyricsPanel(),
+		lyricsPanel:     NewLyricsPanelWithConfig(cfg),
 		artworkFetcher:  fetcher.NewArtworkFetcher(),
 	}
 }
@@ -54,16 +60,17 @@ func (mm *MediaManager) GetLyricsPanel() *LyricsPanel {
 	return mm.lyricsPanel
 }
 
-func (mm *MediaManager) FetchArtwork(title, artist, album string) tea.Cmd {
-	if mm.currentFile == "" {
+func (mm *MediaManager) FetchArtwork(ctx context.Context, filePath, title, artist, album string) tea.Cmd {
+	if filePath == "" {
 		return nil
 	}
 
 	return func() tea.Msg {
-		artwork, err := mm.artworkFetcher.Fetch(title, artist, album)
+		artwork, err := mm.artworkFetcher.Fetch(ctx, title, artist, album)
 		return ArtworkFetchedMsg{
-			Artwork: artwork,
-			Error:   err,
+			FilePath: filePath,
+			Artwork:  artwork,
+			Error:    err,
 		}
 	}
 }
@@ -83,12 +90,17 @@ func (mm *MediaManager) RenderArtworkWithSizeAndPosition(width, height, xPos, yP
 	)
 }
 
-func (mm *MediaManager) FetchLyrics(title, artist string) tea.Cmd {
+func (mm *MediaManager) FetchLyrics(ctx context.Context, filePath, title, artist string) tea.Cmd {
+	if filePath == "" {
+		return nil
+	}
+
 	return func() tea.Msg {
-		lyrics, err := mm.lyricsPanel.fetcher.Fetch(title, artist)
+		lyrics, err := mm.lyricsPanel.fetcher.Fetch(ctx, title, artist)
 		return LyricsFetchedMsg{
-			Lyrics: lyrics,
-			Error:  err,
+			FilePath: filePath,
+			Lyrics:   lyrics,
+			Error:    err,
 		}
 	}
 }

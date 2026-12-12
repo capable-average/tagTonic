@@ -55,19 +55,18 @@ func LoadConfig() (*Config, error) {
 		return nil, fmt.Errorf("failed to find home directory: %w", err)
 	}
 
+	v := viper.New()
 	configDir := filepath.Join(home, ".config", "tagTonic")
-	viper.AddConfigPath(configDir)
-	viper.AddConfigPath(home)
-	viper.AddConfigPath(".")
-	viper.SetConfigName("config")
-	viper.SetConfigType("yaml")
+	v.AddConfigPath(configDir)
+	v.AddConfigPath(home)
+	v.AddConfigPath(".")
+	v.SetConfigName("config")
+	v.SetConfigType("yaml")
 
-	viper.SetConfigName("config")
+	v.AutomaticEnv()
 
-	viper.AutomaticEnv()
-
-	if err := viper.ReadInConfig(); err == nil {
-		if err := viper.Unmarshal(config); err != nil {
+	if err := v.ReadInConfig(); err == nil {
+		if err := v.Unmarshal(config); err != nil {
 			return nil, fmt.Errorf("failed to unmarshal config: %w", err)
 		}
 	}

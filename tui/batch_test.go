@@ -1,9 +1,11 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"testing"
 
+	"tagTonic/enrich"
 	"tagTonic/fetcher"
 	"tagTonic/mp3"
 )
@@ -27,18 +29,19 @@ type mockLyrics struct {
 	err    error
 }
 
-func (m mockLyrics) Fetch(string, string) (string, error) { return m.lyrics, m.err }
+func (m mockLyrics) Fetch(_ context.Context, _, _ string) (string, error) { return m.lyrics, m.err }
 
 type mockArtwork struct {
 	data []byte
 	err  error
 }
 
-func (m mockArtwork) Fetch(string, string, string) ([]byte, error) { return m.data, m.err }
+func (m mockArtwork) Fetch(_ context.Context, _, _, _ string) ([]byte, error) { return m.data, m.err }
 
 func TestRunBatchFile_PartialSuccessAndUnavailable(t *testing.T) {
 	ed := &mockEditor{tags: &mp3.MP3Tags{Title: "Song", Artist: "Artist"}}
-	msg := runBatchFile("song.mp3", ed, mockLyrics{lyrics: "hello"}, mockArtwork{err: errors.New("502 bad gateway")}, true, true)
+	svc := enrich.NewService(ed, mockLyrics{lyrics: "hello"}, mockArtwork{err: errors.New("502 bad gateway")})
+	msg := runBatchFile(context.Background(), "song.mp3", svc, enrich.Options{Lyrics: true, Artwork: true})
 	if msg.Success {
 		t.Fatalf("expected Success=false when artwork fetch failed")
 	}
@@ -50,8 +53,36 @@ func TestRunBatchFile_PartialSuccessAndUnavailable(t *testing.T) {
 	}
 
 	ed2 := &mockEditor{tags: &mp3.MP3Tags{Title: "Song", Artist: "Artist"}}
-	msg2 := runBatchFile("song.mp3", ed2, mockLyrics{err: fetcher.ErrNotFound}, mockArtwork{err: fetcher.ErrNotFound}, true, true)
+	svc2 := enrich.NewService(ed2, mockLyrics{err: fetcher.ErrNotFound}, mockArtwork{err: fetcher.ErrNotFound})
+	msg2 := runBatchFile(context.Background(), "song.mp3", svc2, enrich.Options{Lyrics: true, Artwork: true})
 	if !msg2.Unavailable || msg2.Success || msg2.Error != nil {
 		t.Fatalf("expected Unavailable=true, Success=false, Error=nil; got %+v", msg2)
+	}
+}
+
+func TestAppUpdate_IgnoresStaleAsyncMessages(t *testing.T) {
+	app := NewApp(".")
+	app.currentFile = &FileEntry{Path: "/music/b.mp3", Name: "b.mp3"}
+	app.tagEditor.LoadTags(&mp3.MP3Tags{Title: "Current B", Lyrics: "keep B"})
+
+	// Stale lyrics fetch from file A must not overwrite file B's tags.
+	app.Update(LyricsFetchedMsg{
+		FilePath: "/music/a.mp3",
+		Lyrics:   "stale A",
+	})
+	if app.mediaManager.GetLyricsPanel().GetLyrics() == "stale A" {
+		t.Fatalf("stale LyricsFetchedMsg corrupted current file state")
+	}
+
+	// Stale batch message from a previous/cancelled batch must be ignored.
+	app.isBatchProcessing = true
+	app.batchID = 2
+	app.Update(BatchProcessMsg{
+		BatchID:  1,
+		FilePath: "/music/a.mp3",
+		Success:  true,
+	})
+	if app.batchProcessed != 0 {
+		t.Fatalf("stale BatchProcessMsg incremented batchProcessed to %d", app.batchProcessed)
 	}
 }

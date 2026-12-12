@@ -1,10 +1,14 @@
 package cmd
 
 import (
+	"context"
+	"os"
+	"os/signal"
 	"path/filepath"
-	"strings"
+	"syscall"
 
 	"tagTonic/config"
+	"tagTonic/enrich"
 	"tagTonic/fetcher"
 	"tagTonic/mp3"
 	"tagTonic/utils"
@@ -56,55 +60,54 @@ Examples:
 		}
 
 		artworkFetcher := fetcher.NewArtworkFetcher()
+		svc := enrich.NewService(editor, lyricsFetcher, artworkFetcher)
 
-		tags, err := editor.ReadTags(filePath)
-		if err != nil {
-			logrus.Fatalf("Failed to read current tags: %v", err)
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+
+		res := svc.EnrichFile(ctx, filePath, enrich.Options{
+			Lyrics:       fetchLyrics,
+			Artwork:      fetchArtwork,
+			Force:        force,
+			ClearLyrics:  clearLyricsFetch,
+			ClearArtwork: clearArtworkFetch,
+		})
+
+		if res.ReadErr != nil {
+			logrus.Fatalf("Failed to read current tags: %v", res.ReadErr)
 		}
-
-		updates := mp3.TagUpdates{ClearLyrics: clearLyricsFetch, ClearArtwork: clearArtworkFetch}
-
-		sourceTitle := tags.Title
-		if strings.TrimSpace(sourceTitle) == "" {
-			sourceTitle = utils.DeriveTitleFromFilename(filePath)
-			logrus.Debugf("Derived title from filename: %s", sourceTitle)
-		}
-		sourceArtist := tags.Artist
 
 		if fetchLyrics {
-			if tags.Lyrics != "" && !force {
+			switch res.LyricsOutcome {
+			case fetcher.OutcomeAlreadyPresent:
 				logrus.Info("Lyrics already present (use --force to overwrite)")
-			} else {
-				logrus.Info("Fetching lyrics...")
-				lyrics, err := lyricsFetcher.Fetch(sourceTitle, sourceArtist)
-				if err != nil {
-					logrus.Warnf("Failed to fetch lyrics: %v", err)
-				} else {
-					updates.Lyrics = lyrics
-					logrus.Info("Lyrics fetched successfully")
-				}
+			case fetcher.OutcomeUpdated:
+				logrus.Info("Lyrics fetched successfully")
+			case fetcher.OutcomeUnavailable:
+				logrus.Warnf("Lyrics unavailable: %v", res.LyricsErr)
+			case fetcher.OutcomeFetchFailed:
+				logrus.Warnf("Failed to fetch lyrics: %v", res.LyricsErr)
 			}
 		}
 
 		if fetchArtwork {
-			if len(tags.Artwork) > 0 && !force {
+			switch res.ArtworkOutcome {
+			case fetcher.OutcomeAlreadyPresent:
 				logrus.Info("Artwork already present (use --force to overwrite)")
-			} else {
-				logrus.Info("Fetching artwork...")
-				artwork, err := artworkFetcher.Fetch(sourceTitle, sourceArtist, tags.Album)
-				if err != nil {
-					logrus.Warnf("Failed to fetch artwork: %v", err)
-				} else {
-					updates.Artwork = artwork
-					logrus.Info("Artwork fetched successfully")
-				}
+			case fetcher.OutcomeUpdated:
+				logrus.Info("Artwork fetched successfully")
+			case fetcher.OutcomeUnavailable:
+				logrus.Warnf("Artwork unavailable: %v", res.ArtworkErr)
+			case fetcher.OutcomeFetchFailed:
+				logrus.Warnf("Failed to fetch artwork: %v", res.ArtworkErr)
 			}
 		}
 
-		if updates.Lyrics != "" || updates.Artwork != nil || updates.ClearLyrics || updates.ClearArtwork {
-			if err := editor.EditTags(filePath, updates); err != nil {
-				logrus.Fatalf("Failed to update tags: %v", err)
-			}
+		if res.WriteErr != nil {
+			logrus.Fatalf("Failed to update tags: %v", res.WriteErr)
+		}
+
+		if res.WasUpdated() || clearLyricsFetch || clearArtworkFetch {
 			logrus.Infof("Successfully updated %s", filepath.Base(filePath))
 		} else {
 			logrus.Info("No new content to update")

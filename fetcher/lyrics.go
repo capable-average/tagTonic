@@ -13,7 +13,7 @@ import (
 )
 
 type LyricsFetcher interface {
-	Fetch(title, artist string) (string, error)
+	Fetch(ctx context.Context, title, artist string) (string, error)
 }
 
 type lyricsFetcher struct {
@@ -39,14 +39,20 @@ func NewLyricsFetcherWithConfig(geniusAPIKey string) LyricsFetcher {
 	}
 }
 
-func (lf *lyricsFetcher) Fetch(title, artist string) (string, error) {
+func (lf *lyricsFetcher) Fetch(ctx context.Context, title, artist string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if title == "" || artist == "" {
 		return "", fmt.Errorf("title and artist are required")
 	}
 
 	searchVariants := lf.generateSearchVariants(title, artist)
 
-	sources := []func(string, string) (string, error){
+	sources := []func(context.Context, string, string) (string, error){
 		lf.fetchFromGenius,
 		lf.fetchFromAZLyrics,
 		lf.fetchFromLyricsOvh,
@@ -57,9 +63,12 @@ func (lf *lyricsFetcher) Fetch(title, artist string) (string, error) {
 
 	if len(searchVariants) > 0 {
 		variant := searchVariants[0]
-		lyrics, err := lf.fetchConcurrently(variant.title, variant.artist, sources)
+		lyrics, err := lf.fetchConcurrently(ctx, variant.title, variant.artist, sources)
 		if lyrics != "" {
 			return lyrics, nil
+		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
 		}
 		if err != nil && !errors.Is(err, ErrNotFound) {
 			operationalErr = err
@@ -67,9 +76,15 @@ func (lf *lyricsFetcher) Fetch(title, artist string) (string, error) {
 	}
 
 	for i := 1; i < len(searchVariants); i++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		variant := searchVariants[i]
 		for _, source := range sources {
-			lyrics, err := source(variant.title, variant.artist)
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			lyrics, err := source(ctx, variant.title, variant.artist)
 			if err == nil && lyrics != "" {
 				return lyrics, nil
 			}
@@ -85,7 +100,7 @@ func (lf *lyricsFetcher) Fetch(title, artist string) (string, error) {
 	return "", fmt.Errorf("%w: no lyrics found across providers", ErrNotFound)
 }
 
-func (lf *lyricsFetcher) fetchConcurrently(title, artist string, sources []func(string, string) (string, error)) (string, error) {
+func (lf *lyricsFetcher) fetchConcurrently(ctx context.Context, title, artist string, sources []func(context.Context, string, string) (string, error)) (string, error) {
 	type result struct {
 		lyrics string
 		err    error
@@ -93,18 +108,18 @@ func (lf *lyricsFetcher) fetchConcurrently(title, artist string, sources []func(
 	}
 
 	results := make(chan result, len(sources))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
 	sourceNames := []string{"Genius", "AZLyrics", "Lyrics.ovh", "ChartLyrics"}
 
 	for i, source := range sources {
 		sourceName := sourceNames[i]
-		go func(src func(string, string) (string, error), name string) {
-			lyrics, err := src(title, artist)
+		go func(src func(context.Context, string, string) (string, error), name string) {
+			lyrics, err := src(reqCtx, title, artist)
 			select {
 			case results <- result{lyrics: lyrics, err: err, source: name}:
-			case <-ctx.Done():
+			case <-reqCtx.Done():
 			}
 		}(source, sourceName)
 	}
@@ -119,8 +134,11 @@ func (lf *lyricsFetcher) fetchConcurrently(title, artist string, sources []func(
 			if res.err != nil && !errors.Is(res.err, ErrNotFound) && firstOpErr == nil {
 				firstOpErr = fmt.Errorf("%s: %w", res.source, res.err)
 			}
-		case <-ctx.Done():
-			return "", ctx.Err()
+		case <-reqCtx.Done():
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			return "", reqCtx.Err()
 		}
 	}
 
@@ -215,11 +233,11 @@ func (lf *lyricsFetcher) getMainArtist(artist string) string {
 }
 
 // Genius
-func (lf *lyricsFetcher) fetchFromGenius(title, artist string) (string, error) {
+func (lf *lyricsFetcher) fetchFromGenius(ctx context.Context, title, artist string) (string, error) {
 	searchURL := fmt.Sprintf("https://api.genius.com/search?q=%s",
 		url.QueryEscape(fmt.Sprintf("%s %s", artist, title)))
 
-	req, err := http.NewRequest("GET", searchURL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", searchURL, nil)
 	if err != nil {
 		return "", err
 	}
@@ -283,7 +301,7 @@ func (lf *lyricsFetcher) fetchFromGenius(title, artist string) (string, error) {
 		return "", fmt.Errorf("%w: no suitable match found on genius", ErrNotFound)
 	}
 
-	return lf.scrapeGeniusLyrics(bestMatch.Result.URL)
+	return lf.scrapeGeniusLyrics(ctx, bestMatch.Result.URL)
 }
 
 func (lf *lyricsFetcher) findBestGeniusMatch(targetTitle, targetArtist string, hits []struct {
@@ -385,8 +403,8 @@ func (lf *lyricsFetcher) calculateSimilarity(s1, s2 string) float64 {
 	return float64(commonWords) / float64(max(len(words1), len(words2)))
 }
 
-func (lf *lyricsFetcher) scrapeGeniusLyrics(geniusURL string) (string, error) {
-	req, err := http.NewRequest("GET", geniusURL, nil)
+func (lf *lyricsFetcher) scrapeGeniusLyrics(ctx context.Context, geniusURL string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", geniusURL, nil)
 	if err != nil {
 		return "", err
 	}
@@ -489,13 +507,13 @@ func (lf *lyricsFetcher) cleanHTMLLyrics(html string) string {
 }
 
 // AZLyrics
-func (lf *lyricsFetcher) fetchFromAZLyrics(title, artist string) (string, error) {
+func (lf *lyricsFetcher) fetchFromAZLyrics(ctx context.Context, title, artist string) (string, error) {
 	artistSlug := lf.createAZLyricsSlug(artist)
 	titleSlug := lf.createAZLyricsSlug(title)
 
 	azURL := fmt.Sprintf("https://www.azlyrics.com/lyrics/%s/%s.html", artistSlug, titleSlug)
 
-	req, err := http.NewRequest("GET", azURL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", azURL, nil)
 	if err != nil {
 		return "", err
 	}
@@ -563,7 +581,7 @@ func (lf *lyricsFetcher) createAZLyricsSlug(s string) string {
 	return s
 }
 
-func (lf *lyricsFetcher) fetchFromLyricsOvh(title, artist string) (string, error) {
+func (lf *lyricsFetcher) fetchFromLyricsOvh(ctx context.Context, title, artist string) (string, error) {
 	cleanTitle := lf.normalizeForSearch(title)
 	cleanArtist := lf.normalizeForSearch(artist)
 
@@ -571,7 +589,7 @@ func (lf *lyricsFetcher) fetchFromLyricsOvh(title, artist string) (string, error
 		url.QueryEscape(cleanArtist),
 		url.QueryEscape(cleanTitle))
 
-	req, err := http.NewRequest("GET", searchURL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", searchURL, nil)
 	if err != nil {
 		return "", err
 	}
@@ -611,7 +629,7 @@ func (lf *lyricsFetcher) fetchFromLyricsOvh(title, artist string) (string, error
 	return response.Lyrics, nil
 }
 
-func (lf *lyricsFetcher) fetchFromChartLyrics(title, artist string) (string, error) {
+func (lf *lyricsFetcher) fetchFromChartLyrics(ctx context.Context, title, artist string) (string, error) {
 	t := lf.normalizeForSearch(title)
 	a := lf.normalizeForSearch(artist)
 	if t == "" || a == "" {
@@ -621,7 +639,7 @@ func (lf *lyricsFetcher) fetchFromChartLyrics(title, artist string) (string, err
 	searchURL := fmt.Sprintf("http://api.chartlyrics.com/apiv1.asmx/SearchLyricDirect?artist=%s&song=%s",
 		url.QueryEscape(a), url.QueryEscape(t))
 
-	req, err := http.NewRequest("GET", searchURL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", searchURL, nil)
 	if err != nil {
 		return "", err
 	}
