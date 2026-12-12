@@ -38,6 +38,7 @@ type App struct {
 	batchTotal        int
 	batchProcessed    int
 	batchSucceeded    int
+	batchSkipped      int
 	batchUnavailable  int
 	batchFailed       int
 	batchFilePaths    []string
@@ -46,7 +47,8 @@ type App struct {
 	batchCtx          context.Context
 	batchCancel       context.CancelFunc
 
-	fetchCancel context.CancelFunc
+	loadRequestID uint64
+	fetchCancel   context.CancelFunc
 
 	config *config.Config
 }
@@ -127,7 +129,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case FileLoadedMsg:
-		if a.currentFile == nil || msg.FilePath != a.currentFile.Path {
+		if a.currentFile == nil || msg.FilePath != a.currentFile.Path || msg.RequestID != a.loadRequestID {
 			return a, nil
 		}
 		a.tagEditor.LoadTags(msg.Tags)
@@ -154,7 +156,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case FileLoadErrorMsg:
-		if a.currentFile == nil || msg.FilePath != a.currentFile.Path {
+		if a.currentFile == nil || msg.FilePath != a.currentFile.Path || msg.RequestID != a.loadRequestID {
 			return a, nil
 		}
 		a.setError("Failed to read tags", msg.Error.Error())
@@ -217,6 +219,8 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.batchProcessed++
 		if msg.Success {
 			a.batchSucceeded++
+		} else if msg.Skipped {
+			a.batchSkipped++
 		} else if msg.Unavailable {
 			a.batchUnavailable++
 		} else {
@@ -224,8 +228,8 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			logrus.Errorf("Batch process failed for %s: %v", msg.FilePath, msg.Error)
 		}
 
-		if cmd := a.setStatus(fmt.Sprintf("Processing: %d/%d (✓%d -%d ✗%d)",
-			a.batchProcessed, a.batchTotal, a.batchSucceeded, a.batchUnavailable, a.batchFailed), 0); cmd != nil {
+		if cmd := a.setStatus(fmt.Sprintf("Processing: %d/%d (✓%d ↷%d -%d ✗%d)",
+			a.batchProcessed, a.batchTotal, a.batchSucceeded, a.batchSkipped, a.batchUnavailable, a.batchFailed), 0); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
 
@@ -243,6 +247,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return BatchCompleteMsg{
 					Total:       a.batchTotal,
 					Succeeded:   a.batchSucceeded,
+					Skipped:     a.batchSkipped,
 					Unavailable: a.batchUnavailable,
 					Failed:      a.batchFailed,
 				}
@@ -250,22 +255,23 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case BatchCompleteMsg:
-		a.isBatchProcessing = false
+		a.cancelBatch()
 		a.batchTotal = 0
 		a.batchProcessed = 0
 		a.batchSucceeded = 0
+		a.batchSkipped = 0
 		a.batchUnavailable = 0
 		a.batchFailed = 0
 
 		var status string
-		if msg.Failed == 0 && msg.Unavailable == 0 {
+		if msg.Failed == 0 && msg.Unavailable == 0 && msg.Skipped == 0 {
 			status = fmt.Sprintf("✓ Batch completed successfully: %d files updated", msg.Succeeded)
 		} else if msg.Failed == 0 {
-			status = fmt.Sprintf("✓ Batch complete: %d updated, %d unavailable", msg.Succeeded, msg.Unavailable)
-		} else if msg.Succeeded == 0 && msg.Unavailable == 0 {
+			status = fmt.Sprintf("✓ Batch complete: %d updated, %d skipped, %d unavailable", msg.Succeeded, msg.Skipped, msg.Unavailable)
+		} else if msg.Succeeded == 0 && msg.Skipped == 0 && msg.Unavailable == 0 {
 			status = fmt.Sprintf("✗ Batch failed: all %d files had errors", msg.Failed)
 		} else {
-			status = fmt.Sprintf("Batch complete: %d updated, %d unavailable, %d failed", msg.Succeeded, msg.Unavailable, msg.Failed)
+			status = fmt.Sprintf("Batch complete: %d updated, %d skipped, %d unavailable, %d failed", msg.Succeeded, msg.Skipped, msg.Unavailable, msg.Failed)
 		}
 
 		if cmd := a.setStatus(status, 3); cmd != nil {
@@ -273,6 +279,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case BatchTagAppliedMsg:
+		if !a.isBatchProcessing || msg.BatchID != a.batchID {
+			return a, nil
+		}
 		a.batchProcessed++
 		if msg.Success {
 			a.batchSucceeded++
@@ -311,6 +320,8 @@ func (a *App) loadFile(file *FileEntry) tea.Cmd {
 		a.fetchCancel()
 		a.fetchCancel = nil
 	}
+	a.loadRequestID++
+	reqID := a.loadRequestID
 	a.currentFile = file
 	a.isLoading = true
 
@@ -326,15 +337,17 @@ func (a *App) loadFile(file *FileEntry) tea.Cmd {
 			tags, err := tagEditor.ReadTags(file.Path)
 			if err != nil {
 				result <- FileLoadErrorMsg{
-					FilePath: file.Path,
-					Error:    err,
+					RequestID: reqID,
+					FilePath:  file.Path,
+					Error:     err,
 				}
 				return
 			}
 
 			result <- FileLoadedMsg{
-				FilePath: file.Path,
-				Tags:     tags,
+				RequestID: reqID,
+				FilePath:  file.Path,
+				Tags:      tags,
 			}
 		}()
 
@@ -343,8 +356,9 @@ func (a *App) loadFile(file *FileEntry) tea.Cmd {
 			return msg
 		case <-time.After(5 * time.Second):
 			return FileLoadErrorMsg{
-				FilePath: file.Path,
-				Error:    fmt.Errorf("tag reading timed out"),
+				RequestID: reqID,
+				FilePath:  file.Path,
+				Error:     fmt.Errorf("tag reading timed out"),
 			}
 		}
 	}

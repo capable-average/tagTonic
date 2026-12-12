@@ -89,6 +89,7 @@ func (af *artworkFetcher) Fetch(ctx context.Context, title, artist, album string
 	var allCandidates []artworkCandidate
 	var firstOpErr error
 
+collectLoop:
 	for i := 0; i < len(sources); i++ {
 		select {
 		case res := <-results:
@@ -106,6 +107,7 @@ func (af *artworkFetcher) Fetch(ctx context.Context, title, artist, album string
 			if firstOpErr == nil {
 				firstOpErr = reqCtx.Err()
 			}
+			break collectLoop
 		}
 	}
 

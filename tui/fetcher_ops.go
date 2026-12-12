@@ -100,6 +100,7 @@ func (a *App) batchFetchLyrics() tea.Cmd {
 	a.batchTotal = len(selectedFiles)
 	a.batchProcessed = 0
 	a.batchSucceeded = 0
+	a.batchSkipped = 0
 	a.batchUnavailable = 0
 	a.batchFailed = 0
 	a.batchFilePaths = selectedFiles
@@ -119,6 +120,7 @@ func (a *App) batchFetchArtwork() tea.Cmd {
 	a.batchTotal = len(selectedFiles)
 	a.batchProcessed = 0
 	a.batchSucceeded = 0
+	a.batchSkipped = 0
 	a.batchUnavailable = 0
 	a.batchFailed = 0
 	a.batchFilePaths = selectedFiles
@@ -138,6 +140,7 @@ func (a *App) batchFetchBoth() tea.Cmd {
 	a.batchTotal = len(selectedFiles)
 	a.batchProcessed = 0
 	a.batchSucceeded = 0
+	a.batchSkipped = 0
 	a.batchUnavailable = 0
 	a.batchFailed = 0
 	a.batchFilePaths = selectedFiles
@@ -165,6 +168,7 @@ func (a *App) applyBulkTags() tea.Cmd {
 	a.batchTotal = len(selectedFiles)
 	a.batchProcessed = 0
 	a.batchSucceeded = 0
+	a.batchSkipped = 0
 	a.batchUnavailable = 0
 	a.batchFailed = 0
 	a.batchFilePaths = selectedFiles
@@ -173,13 +177,15 @@ func (a *App) applyBulkTags() tea.Cmd {
 }
 
 func (a *App) applyBulkTagsToFile(filePath string) tea.Cmd {
+	batchID := a.batchID
+	updates := a.bulkTagEditor.GetUpdates()
 	return func() tea.Msg {
 		te := mp3.NewTagEditor()
-		updates := a.bulkTagEditor.GetUpdates()
 
 		err := te.EditTags(filePath, updates)
 		if err != nil {
 			return BatchTagAppliedMsg{
+				BatchID:  batchID,
 				FilePath: filePath,
 				Success:  false,
 				Error:    err,
@@ -187,6 +193,7 @@ func (a *App) applyBulkTagsToFile(filePath string) tea.Cmd {
 		}
 
 		return BatchTagAppliedMsg{
+			BatchID:  batchID,
 			FilePath: filePath,
 			Success:  true,
 			Error:    nil,

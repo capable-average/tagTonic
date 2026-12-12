@@ -98,3 +98,19 @@ func TestBatchEnrichService_UnavailableIsNotOperationalError(t *testing.T) {
 		t.Fatalf("expected no EditTags calls when nothing was fetched")
 	}
 }
+
+func TestProcessBatchConcurrently_CancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	stats := processBatchConcurrently(ctx, []string{"a.mp3", "b.mp3"}, BatchOptions{
+		Workers:    2,
+		Lyrics:     true,
+		Artwork:    true,
+		NoProgress: true,
+	}, nil)
+
+	if stats.processed != 0 {
+		t.Fatalf("expected 0 processed files with pre-cancelled context, got %d", stats.processed)
+	}
+}

@@ -86,7 +86,7 @@ func runBatchFile(ctx context.Context, filePath string, svc *enrich.Service, opt
 		return msg
 	}
 
-	// Already present (skipped): treat as non-error completion in TUI batch.
-	msg.Success = true
+	// Already present (skipped): do not count as updated.
+	msg.Skipped = true
 	return msg
 }

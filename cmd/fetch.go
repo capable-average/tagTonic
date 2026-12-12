@@ -112,6 +112,10 @@ Examples:
 		} else {
 			logrus.Info("No new content to update")
 		}
+
+		if res.HasOperationalError() {
+			os.Exit(1)
+		}
 	},
 }
 

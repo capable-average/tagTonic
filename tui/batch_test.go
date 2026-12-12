@@ -58,11 +58,19 @@ func TestRunBatchFile_PartialSuccessAndUnavailable(t *testing.T) {
 	if !msg2.Unavailable || msg2.Success || msg2.Error != nil {
 		t.Fatalf("expected Unavailable=true, Success=false, Error=nil; got %+v", msg2)
 	}
+
+	ed3 := &mockEditor{tags: &mp3.MP3Tags{Title: "Song", Artist: "Artist", Lyrics: "existing", Artwork: []byte{1, 2}}}
+	svc3 := enrich.NewService(ed3, mockLyrics{lyrics: "new"}, mockArtwork{data: []byte{3}})
+	msg3 := runBatchFile(context.Background(), "song.mp3", svc3, enrich.Options{Lyrics: true, Artwork: true})
+	if !msg3.Skipped || msg3.Success || msg3.Unavailable || msg3.Error != nil {
+		t.Fatalf("expected Skipped=true, Success=false, Unavailable=false, Error=nil; got %+v", msg3)
+	}
 }
 
 func TestAppUpdate_IgnoresStaleAsyncMessages(t *testing.T) {
 	app := NewApp(".")
 	app.currentFile = &FileEntry{Path: "/music/b.mp3", Name: "b.mp3"}
+	app.loadRequestID = 2
 	app.tagEditor.LoadTags(&mp3.MP3Tags{Title: "Current B", Lyrics: "keep B"})
 
 	// Stale lyrics fetch from file A must not overwrite file B's tags.
@@ -72,6 +80,16 @@ func TestAppUpdate_IgnoresStaleAsyncMessages(t *testing.T) {
 	})
 	if app.mediaManager.GetLyricsPanel().GetLyrics() == "stale A" {
 		t.Fatalf("stale LyricsFetchedMsg corrupted current file state")
+	}
+
+	// Stale FileLoadedMsg for the same path (A -> B -> A) with old RequestID must be ignored.
+	app.Update(FileLoadedMsg{
+		RequestID: 1,
+		FilePath:  "/music/b.mp3",
+		Tags:      &mp3.MP3Tags{Title: "Stale B"},
+	})
+	if app.tagEditor.GetFields()[0].Value != "Current B" {
+		t.Fatalf("stale FileLoadedMsg overwrote current tags: got %q", app.tagEditor.GetFields()[0].Value)
 	}
 
 	// Stale batch message from a previous/cancelled batch must be ignored.
@@ -84,5 +102,16 @@ func TestAppUpdate_IgnoresStaleAsyncMessages(t *testing.T) {
 	})
 	if app.batchProcessed != 0 {
 		t.Fatalf("stale BatchProcessMsg incremented batchProcessed to %d", app.batchProcessed)
+	}
+
+	// Stale BatchTagAppliedMsg from a cancelled bulk edit must be ignored.
+	app.cancelBatch()
+	_, cmd := app.Update(BatchTagAppliedMsg{
+		BatchID:  2,
+		FilePath: "/music/a.mp3",
+		Success:  true,
+	})
+	if cmd != nil || app.batchProcessed != 0 {
+		t.Fatalf("cancelled BatchTagAppliedMsg should be ignored")
 	}
 }
