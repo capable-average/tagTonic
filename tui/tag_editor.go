@@ -245,6 +245,7 @@ func (te *TagEditor) SaveTags(filePath string) error {
 		return err
 	}
 
+	te.originalTags = te.copyTags(te.currentTags)
 	te.isDirty = false
 	return nil
 }

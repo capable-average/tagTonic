@@ -13,7 +13,6 @@ import (
 
 	"github.com/bogem/id3v2"
 	"github.com/h2non/filetype"
-	"github.com/sirupsen/logrus"
 )
 
 const (
@@ -144,11 +143,9 @@ func (te *tagEditor) EditTags(filePath string, updates TagUpdates) error {
 		}
 		resized, err := te.ResizeArtwork(updates.Artwork, 500, 500)
 		if err != nil {
-			logrus.Warnf("Failed to resize artwork: %v", err)
-			preparedArtwork = updates.Artwork
-		} else {
-			preparedArtwork = resized
+			return fmt.Errorf("invalid artwork: %w", err)
 		}
+		preparedArtwork = resized
 	}
 
 	tag, err := id3v2.Open(filePath, id3v2.Options{Parse: true})
@@ -255,7 +252,14 @@ func readOriginalID3v2Size(f *os.File) (int64, error) {
 }
 
 func saveTagAtomically(filePath string, tag *id3v2.Tag) error {
-	origFile, err := os.Open(filePath)
+	targetPath := filePath
+	if info, err := os.Lstat(filePath); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if resolved, err := filepath.EvalSymlinks(filePath); err == nil {
+			targetPath = resolved
+		}
+	}
+
+	origFile, err := os.Open(targetPath)
 	if err != nil {
 		return err
 	}
@@ -275,7 +279,7 @@ func saveTagAtomically(filePath string, tag *id3v2.Tag) error {
 		return err
 	}
 
-	dir := filepath.Dir(filePath)
+	dir := filepath.Dir(targetPath)
 	tmpFile, err := os.CreateTemp(dir, ".tagtonic-*.tmp")
 	if err != nil {
 		origFile.Close()
@@ -318,7 +322,7 @@ func saveTagAtomically(filePath string, tag *id3v2.Tag) error {
 	origFile.Close()
 	tag.Close()
 
-	if err := os.Rename(tmpPath, filePath); err != nil {
+	if err := os.Rename(tmpPath, targetPath); err != nil {
 		return err
 	}
 	cleanup = false

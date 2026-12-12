@@ -111,6 +111,16 @@ func TestScoreArtworkCandidate(t *testing.T) {
 	}
 }
 
+func TestTokenOverlapScore_Bounded(t *testing.T) {
+	score := tokenOverlapScore("love love love", "love")
+	if score < 0 || score > 1.0 {
+		t.Fatalf("expected score in [0, 1], got %v", score)
+	}
+	if score != 1.0 {
+		t.Fatalf("expected deduplicated set score 1.0, got %v", score)
+	}
+}
+
 func TestArtworkFetch_SelectsByMatchQualityNotSpeed(t *testing.T) {
 	goodImg := tinyPNG(t)
 	badImg := append(tinyPNG(t), []byte("EXTRA")...)

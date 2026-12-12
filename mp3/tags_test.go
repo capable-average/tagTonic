@@ -210,3 +210,92 @@ func TestValidateArtwork_RejectsInvalidAndOversizedDimensions(t *testing.T) {
 		t.Fatalf("expected error for oversized image dimensions")
 	}
 }
+
+func TestEditTags_ResizeClearAndSymlink(t *testing.T) {
+	audio := []byte("AUDIO-PAYLOAD")
+	backCover := makeTestJPEG(t, 12, 12)
+	largePNG := makeTestPNG(t, 800, 600)
+
+	targetPath := createTestMP3(t, 0644, audio, func(tag *id3v2.Tag) {
+		tag.AddAttachedPicture(id3v2.PictureFrame{
+			Encoding:    id3v2.EncodingUTF8,
+			MimeType:    "image/jpeg",
+			PictureType: id3v2.PTBackCover,
+			Description: "Back",
+			Picture:     backCover,
+		})
+		tag.AddUnsynchronisedLyricsFrame(id3v2.UnsynchronisedLyricsFrame{
+			Encoding:          id3v2.EncodingUTF8,
+			Language:          "spa",
+			ContentDescriptor: "Letra",
+			Lyrics:            "Hola",
+		})
+	})
+
+	// Edit through a symlink and verify symlink is preserved.
+	linkPath := filepath.Join(filepath.Dir(targetPath), "link.mp3")
+	if err := os.Symlink(targetPath, linkPath); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	editor := NewTagEditor()
+	if err := editor.EditTags(linkPath, TagUpdates{Artwork: largePNG}); err != nil {
+		t.Fatalf("EditTags resize failed: %v", err)
+	}
+
+	if info, err := os.Lstat(linkPath); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("expected symlink to remain intact, err=%v", err)
+	}
+
+	tags, err := editor.ReadTags(targetPath)
+	if err != nil {
+		t.Fatalf("ReadTags: %v", err)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(tags.Artwork))
+	if err != nil {
+		t.Fatalf("decode resized artwork: %v", err)
+	}
+	if cfg.Width > 500 || cfg.Height > 500 {
+		t.Fatalf("expected resized artwork <= 500x500, got %dx%d", cfg.Width, cfg.Height)
+	}
+
+	// Clear front cover and English lyrics; back cover and Spanish lyrics must remain.
+	if err := editor.EditTags(targetPath, TagUpdates{ClearArtwork: true, ClearLyrics: true}); err != nil {
+		t.Fatalf("EditTags clear failed: %v", err)
+	}
+	tag, err := id3v2.Open(targetPath, id3v2.Options{Parse: true})
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer tag.Close()
+	if pics := tag.GetFrames(pictureFrameID(tag)); len(pics) != 1 || pics[0].(id3v2.PictureFrame).PictureType != id3v2.PTBackCover {
+		t.Fatalf("expected only back cover to remain after ClearArtwork, got %d frames", len(pics))
+	}
+	if lFrames := tag.GetFrames(lyricsFrameID(tag)); len(lFrames) != 1 || lFrames[0].(id3v2.UnsynchronisedLyricsFrame).Language != "spa" {
+		t.Fatalf("expected only Spanish lyrics to remain after ClearLyrics, got %d frames", len(lFrames))
+	}
+}
+
+func TestEditTags_TruncatedImageBodyFailsSafely(t *testing.T) {
+	audio := []byte("AUDIO-SAFE")
+	mp3Path := createTestMP3(t, 0644, audio, func(tag *id3v2.Tag) {
+		tag.SetTitle("Keep Me")
+	})
+
+	validPNG := makeTestPNG(t, 600, 600)
+	// Truncate mid-IDAT so header/dimensions are valid but full decode fails.
+	truncated := validPNG[:len(validPNG)/2]
+
+	editor := NewTagEditor()
+	if err := editor.EditTags(mp3Path, TagUpdates{Artwork: truncated}); err == nil {
+		t.Fatalf("expected EditTags to fail on truncated image body")
+	}
+
+	tags, err := editor.ReadTags(mp3Path)
+	if err != nil {
+		t.Fatalf("ReadTags: %v", err)
+	}
+	if tags.Title != "Keep Me" || len(tags.Artwork) != 0 {
+		t.Fatalf("expected original MP3 tags to remain untouched, got %+v", tags)
+	}
+}

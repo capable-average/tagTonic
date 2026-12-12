@@ -48,3 +48,37 @@ func TestLyricsFetch_ContextCancellationInVariantLoop(t *testing.T) {
 		t.Fatalf("expected variant loop to abort promptly on cancellation, got %d calls", calls.Load())
 	}
 }
+
+func TestLyricsFetch_ErrorClassificationAndBoundedBody(t *testing.T) {
+	lfNotFound := &lyricsFetcher{
+		client: &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Body:       io.NopCloser(strings.NewReader("")),
+					Header:     make(http.Header),
+				}, nil
+			}),
+		},
+	}
+	_, err := lfNotFound.Fetch(context.Background(), "Track", "Artist")
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+
+	lfServerErr := &lyricsFetcher{
+		client: &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusInternalServerError,
+					Body:       io.NopCloser(strings.NewReader("oops")),
+					Header:     make(http.Header),
+				}, nil
+			}),
+		},
+	}
+	_, err = lfServerErr.Fetch(context.Background(), "Track", "Artist")
+	if err == nil || errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected operational error on 500, got %v", err)
+	}
+}

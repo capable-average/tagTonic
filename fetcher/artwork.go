@@ -517,13 +517,17 @@ func tokenOverlapScore(a, b string) float64 {
 		return 0
 	}
 
+	setA := make(map[string]struct{}, len(tokA))
+	for _, t := range tokA {
+		setA[t] = struct{}{}
+	}
 	setB := make(map[string]struct{}, len(tokB))
 	for _, t := range tokB {
 		setB[t] = struct{}{}
 	}
 
 	matches := 0
-	for _, t := range tokA {
+	for t := range setA {
 		if _, ok := setB[t]; ok {
 			matches++
 		}
@@ -533,8 +537,8 @@ func tokenOverlapScore(a, b string) float64 {
 		return 0
 	}
 
-	// Symmetric Dice-like overlap over token sets.
-	return float64(2*matches) / float64(len(tokA)+len(tokB))
+	// Symmetric Dice overlap over deduplicated token sets, bounded to [0, 1].
+	return float64(2*matches) / float64(len(setA)+len(setB))
 }
 
 func bestFieldScore(query, candidate string) float64 {
