@@ -168,38 +168,13 @@ type BatchStats struct {
 	skipped     int
 	unavailable int
 	errors      int
-	mu          sync.Mutex
 }
 
-func (s *BatchStats) incrementProcessed() {
-	s.mu.Lock()
-	s.processed++
-	s.mu.Unlock()
-}
-
-func (s *BatchStats) incrementUpdated() {
-	s.mu.Lock()
-	s.updated++
-	s.mu.Unlock()
-}
-
-func (s *BatchStats) incrementSkipped() {
-	s.mu.Lock()
-	s.skipped++
-	s.mu.Unlock()
-}
-
-func (s *BatchStats) incrementUnavailable() {
-	s.mu.Lock()
-	s.unavailable++
-	s.mu.Unlock()
-}
-
-func (s *BatchStats) incrementErrors() {
-	s.mu.Lock()
-	s.errors++
-	s.mu.Unlock()
-}
+func (s *BatchStats) incrementProcessed()   { s.processed++ }
+func (s *BatchStats) incrementUpdated()     { s.updated++ }
+func (s *BatchStats) incrementSkipped()     { s.skipped++ }
+func (s *BatchStats) incrementUnavailable() { s.unavailable++ }
+func (s *BatchStats) incrementErrors()      { s.errors++ }
 
 type FileJob struct {
 	filepath string
@@ -220,9 +195,27 @@ func processBatchConcurrently(ctx context.Context, files []string, opts BatchOpt
 		cfg = config.DefaultConfig()
 	}
 
+	httpClient := fetcher.NewSharedHTTPClient()
+	editor := mp3.NewTagEditorWithOptions(cfg.MaxArtworkSize, cfg.EnableImageResize)
+
+	var lyricsFetcher fetcher.LyricsFetcher
+	if cfg.GeniusAPIKey != "" {
+		lyricsFetcher = fetcher.NewLyricsFetcherWithOptions(cfg.GeniusAPIKey, httpClient)
+	} else {
+		lyricsFetcher = fetcher.NewLyricsFetcherWithOptions("", httpClient)
+	}
+
+	artworkFetcher := fetcher.NewCachedArtworkFetcher(ctx, fetcher.NewArtworkFetcherWithClient(httpClient), 0)
+	svc := enrich.NewService(editor, lyricsFetcher, artworkFetcher)
+
+	return runBatchPool(ctx, files, numWorkers, opts, svc, bar)
+}
+
+func runBatchPool(ctx context.Context, files []string, numWorkers int, opts BatchOptions, svc *enrich.Service, bar *progressbar.ProgressBar) *BatchStats {
 	stats := &BatchStats{}
-	jobs := make(chan FileJob, len(files))
-	results := make(chan enrich.Result, len(files))
+	bufSize := numWorkers * 2
+	jobs := make(chan FileJob, bufSize)
+	results := make(chan enrich.Result, bufSize)
 
 	enrichOpts := enrich.Options{
 		Lyrics:  opts.Lyrics,
@@ -233,7 +226,7 @@ func processBatchConcurrently(ctx context.Context, files []string, opts BatchOpt
 	var wg sync.WaitGroup
 	for i := 0; i < numWorkers; i++ {
 		wg.Add(1)
-		go worker(ctx, jobs, results, &wg, cfg, enrichOpts)
+		go worker(ctx, jobs, results, &wg, svc, enrichOpts)
 	}
 
 	go func() {
@@ -298,20 +291,8 @@ func processBatchConcurrently(ctx context.Context, files []string, opts BatchOpt
 	return stats
 }
 
-func worker(ctx context.Context, jobs <-chan FileJob, results chan<- enrich.Result, wg *sync.WaitGroup, cfg *config.Config, opts enrich.Options) {
+func worker(ctx context.Context, jobs <-chan FileJob, results chan<- enrich.Result, wg *sync.WaitGroup, svc *enrich.Service, opts enrich.Options) {
 	defer wg.Done()
-
-	editor := mp3.NewTagEditor()
-
-	var lyricsFetcher fetcher.LyricsFetcher
-	if cfg.GeniusAPIKey != "" {
-		lyricsFetcher = fetcher.NewLyricsFetcherWithConfig(cfg.GeniusAPIKey)
-	} else {
-		lyricsFetcher = fetcher.NewLyricsFetcher()
-	}
-
-	artworkFetcher := fetcher.NewArtworkFetcher()
-	svc := enrich.NewService(editor, lyricsFetcher, artworkFetcher)
 
 	for job := range jobs {
 		if ctx.Err() != nil {

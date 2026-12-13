@@ -31,27 +31,26 @@ func (a *App) processBatchBoth(filePaths []string, index int) tea.Cmd {
 }
 
 func (a *App) processBatchFile(filePath string, wantLyrics, wantArtwork bool) tea.Cmd {
-	geniusKey := ""
-	if a.config != nil {
-		geniusKey = a.config.GeniusAPIKey
-	}
 	ctx := a.batchCtx
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	batchID := a.batchID
+	svc := a.batchService
+	if svc == nil {
+		geniusKey := ""
+		if a.config != nil {
+			geniusKey = a.config.GeniusAPIKey
+		}
+		httpClient := fetcher.NewSharedHTTPClient()
+		svc = enrich.NewService(
+			mp3.NewTagEditor(),
+			fetcher.NewLyricsFetcherWithOptions(geniusKey, httpClient),
+			fetcher.NewArtworkFetcherWithClient(httpClient),
+		)
+	}
 
 	return func() tea.Msg {
-		te := mp3.NewTagEditor()
-		var lf fetcher.LyricsFetcher
-		if geniusKey != "" {
-			lf = fetcher.NewLyricsFetcherWithConfig(geniusKey)
-		} else {
-			lf = fetcher.NewLyricsFetcher()
-		}
-		af := fetcher.NewArtworkFetcher()
-		svc := enrich.NewService(te, lf, af)
-
 		msg := runBatchFile(ctx, filePath, svc, enrich.Options{
 			Lyrics:  wantLyrics,
 			Artwork: wantArtwork,

@@ -3,6 +3,9 @@ package cmd
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"tagTonic/enrich"
@@ -11,6 +14,7 @@ import (
 )
 
 type stubTagEditor struct {
+	mu      sync.Mutex
 	tags    *mp3.MP3Tags
 	readErr error
 	editErr error
@@ -25,7 +29,9 @@ func (s *stubTagEditor) ReadTags(filePath string) (*mp3.MP3Tags, error) {
 }
 
 func (s *stubTagEditor) EditTags(filePath string, updates mp3.TagUpdates) error {
+	s.mu.Lock()
 	s.edited = append(s.edited, updates)
+	s.mu.Unlock()
 	return s.editErr
 }
 
@@ -113,4 +119,41 @@ func TestProcessBatchConcurrently_CancelledContext(t *testing.T) {
 	if stats.processed != 0 {
 		t.Fatalf("expected 0 processed files with pre-cancelled context, got %d", stats.processed)
 	}
+}
+
+func TestRunBatchPool_MultiTrackAlbumCoalescesAndCountsAccurately(t *testing.T) {
+	var artworkCalls atomic.Int32
+	baseArt := stubArtworkFetcherFunc(func(_ context.Context, _, _, _ string) ([]byte, error) {
+		artworkCalls.Add(1)
+		return []byte{0x89, 'P', 'N', 'G', 1, 2}, nil
+	})
+	cachedArt := fetcher.NewCachedArtworkFetcher(context.Background(), baseArt, 1024*1024)
+	ed := &stubTagEditor{
+		tags: &mp3.MP3Tags{Title: "Track", Artist: "Artist", Album: "Shared Album"},
+	}
+	svc := enrich.NewService(ed, stubLyricsFetcher{}, cachedArt)
+
+	files := make([]string, 10)
+	for i := range files {
+		files[i] = fmt.Sprintf("track-%02d.mp3", i+1)
+	}
+
+	stats := runBatchPool(context.Background(), files, 8, BatchOptions{
+		Workers:    8,
+		Artwork:    true,
+		NoProgress: true,
+	}, svc, nil)
+
+	if stats.processed != 10 || stats.updated != 10 || stats.errors != 0 {
+		t.Fatalf("unexpected stats: %+v", stats)
+	}
+	if artworkCalls.Load() != 1 {
+		t.Fatalf("expected 1 artwork fetch for 10 tracks from same album, got %d", artworkCalls.Load())
+	}
+}
+
+type stubArtworkFetcherFunc func(context.Context, string, string, string) ([]byte, error)
+
+func (f stubArtworkFetcherFunc) Fetch(ctx context.Context, title, artist, album string) ([]byte, error) {
+	return f(ctx, title, artist, album)
 }

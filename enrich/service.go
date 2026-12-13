@@ -147,10 +147,14 @@ func (s *Service) EnrichFile(ctx context.Context, filePath string, opts Options)
 	}
 
 	if needArtwork {
+		artworkArtist := sourceArtist
+		if strings.TrimSpace(tags.AlbumArtist) != "" {
+			artworkArtist = tags.AlbumArtist
+		}
 		fetchWg.Add(1)
 		go func() {
 			defer fetchWg.Done()
-			artworkData, artworkErr = s.artwork.Fetch(ctx, sourceTitle, sourceArtist, tags.Album)
+			artworkData, artworkErr = s.artwork.Fetch(ctx, sourceTitle, artworkArtist, tags.Album)
 		}()
 	}
 

@@ -299,3 +299,40 @@ func TestEditTags_TruncatedImageBodyFailsSafely(t *testing.T) {
 		t.Fatalf("expected original MP3 tags to remain untouched, got %+v", tags)
 	}
 }
+
+func TestReadTags_ReadsAlbumArtist(t *testing.T) {
+	mp3Path := createTestMP3(t, 0644, []byte("AUDIO-PAYLOAD-123456"), func(tag *id3v2.Tag) {
+		tag.SetArtist("Track Artist feat. Guest")
+		id := tag.CommonID("Band/Orchestra/Accompaniment")
+		if id == "" {
+			id = "TPE2"
+		}
+		tag.AddTextFrame(id, id3v2.EncodingUTF8, "Album Artist")
+	})
+
+	tags, err := NewTagEditor().ReadTags(mp3Path)
+	if err != nil {
+		t.Fatalf("ReadTags: %v", err)
+	}
+	if tags.AlbumArtist != "Album Artist" {
+		t.Fatalf("expected AlbumArtist 'Album Artist', got %q", tags.AlbumArtist)
+	}
+}
+
+func BenchmarkResizeArtwork(b *testing.B) {
+	img := image.NewRGBA(image.Rect(0, 0, 1200, 1200))
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
+		b.Fatalf("encode: %v", err)
+	}
+	data := buf.Bytes()
+	editor := NewTagEditor()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := editor.ResizeArtwork(data, 500, 500); err != nil {
+			b.Fatalf("ResizeArtwork: %v", err)
+		}
+	}
+}

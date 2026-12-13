@@ -13,6 +13,7 @@ import (
 
 	"github.com/bogem/id3v2"
 	"github.com/h2non/filetype"
+	"golang.org/x/image/draw"
 )
 
 const (
@@ -34,13 +35,14 @@ type TagUpdates struct {
 }
 
 type MP3Tags struct {
-	Title   string
-	Artist  string
-	Album   string
-	Genre   string
-	Year    int
-	Lyrics  string
-	Artwork []byte
+	Title       string
+	Artist      string
+	AlbumArtist string
+	Album       string
+	Genre       string
+	Year        int
+	Lyrics      string
+	Artwork     []byte
 }
 
 type TagEditor interface {
@@ -50,10 +52,24 @@ type TagEditor interface {
 	ResizeArtwork(data []byte, maxWidth, maxHeight int) ([]byte, error)
 }
 
-type tagEditor struct{}
+type tagEditor struct {
+	maxArtworkSize int
+	enableResize   bool
+}
 
 func NewTagEditor() TagEditor {
-	return &tagEditor{}
+	return NewTagEditorWithOptions(500, true)
+}
+
+// NewTagEditorWithOptions creates a TagEditor configured with artwork resize bounds.
+func NewTagEditorWithOptions(maxArtworkSize int, enableResize bool) TagEditor {
+	if maxArtworkSize <= 0 {
+		maxArtworkSize = 500
+	}
+	return &tagEditor{
+		maxArtworkSize: maxArtworkSize,
+		enableResize:   enableResize,
+	}
 }
 
 func pictureFrameID(tag *id3v2.Tag) string {
@@ -88,12 +104,18 @@ func (te *tagEditor) ReadTags(filePath string) (*MP3Tags, error) {
 		}
 	}
 
+	albumArtistID := tag.CommonID("Band/Orchestra/Accompaniment")
+	if albumArtistID == "" {
+		albumArtistID = "TPE2"
+	}
+
 	tags := &MP3Tags{
-		Title:  tag.Title(),
-		Artist: tag.Artist(),
-		Album:  tag.Album(),
-		Genre:  tag.Genre(),
-		Year:   year,
+		Title:       tag.Title(),
+		Artist:      tag.Artist(),
+		AlbumArtist: tag.GetTextFrame(albumArtistID).Text,
+		Album:       tag.Album(),
+		Genre:       tag.Genre(),
+		Year:        year,
 	}
 
 	if lyricsFrames := tag.GetFrames(lyricsFrameID(tag)); len(lyricsFrames) > 0 {
@@ -141,11 +163,15 @@ func (te *tagEditor) EditTags(filePath string, updates TagUpdates) error {
 		if err := te.ValidateArtwork(updates.Artwork); err != nil {
 			return fmt.Errorf("invalid artwork: %w", err)
 		}
-		resized, err := te.ResizeArtwork(updates.Artwork, 500, 500)
-		if err != nil {
-			return fmt.Errorf("invalid artwork: %w", err)
+		if te.enableResize {
+			resized, err := te.ResizeArtwork(updates.Artwork, te.maxArtworkSize, te.maxArtworkSize)
+			if err != nil {
+				return fmt.Errorf("invalid artwork: %w", err)
+			}
+			preparedArtwork = resized
+		} else {
+			preparedArtwork = updates.Artwork
 		}
-		preparedArtwork = resized
 	}
 
 	tag, err := id3v2.Open(filePath, id3v2.Options{Parse: true})
@@ -404,14 +430,7 @@ func (te *tagEditor) ResizeArtwork(data []byte, maxWidth, maxHeight int) ([]byte
 	}
 
 	resized := image.NewRGBA(image.Rect(0, 0, newWidth, newHeight))
-
-	for y := 0; y < newHeight; y++ {
-		for x := 0; x < newWidth; x++ {
-			srcX := int(float64(x) * float64(width) / float64(newWidth))
-			srcY := int(float64(y) * float64(height) / float64(newHeight))
-			resized.Set(x, y, img.At(srcX, srcY))
-		}
-	}
+	draw.CatmullRom.Scale(resized, resized.Bounds(), img, bounds, draw.Over, nil)
 
 	var buf bytes.Buffer
 	switch format {

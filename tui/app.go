@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"tagTonic/config"
+	"tagTonic/enrich"
 	"tagTonic/mp3"
 	"time"
 
@@ -46,6 +47,7 @@ type App struct {
 	batchID           uint64
 	batchCtx          context.Context
 	batchCancel       context.CancelFunc
+	batchService      *enrich.Service
 
 	loadRequestID uint64
 	fetchCancel   context.CancelFunc
@@ -88,6 +90,7 @@ func (a *App) cancelBatch() {
 		a.batchCancel = nil
 	}
 	a.batchCtx = nil
+	a.batchService = nil
 	a.isBatchProcessing = false
 }
 

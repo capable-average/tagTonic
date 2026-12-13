@@ -3,6 +3,8 @@ package tui
 import (
 	"context"
 	"strings"
+	"tagTonic/enrich"
+	"tagTonic/fetcher"
 	"tagTonic/mp3"
 	"tagTonic/utils"
 
@@ -87,6 +89,26 @@ func (a *App) startBatchContext() {
 	}
 	a.batchID++
 	a.batchCtx, a.batchCancel = context.WithCancel(context.Background())
+	a.batchService = nil
+}
+
+func (a *App) initBatchService() {
+	geniusKey := ""
+	maxArtworkSize := 500
+	enableResize := true
+	if a.config != nil {
+		geniusKey = a.config.GeniusAPIKey
+		if a.config.MaxArtworkSize > 0 {
+			maxArtworkSize = a.config.MaxArtworkSize
+		}
+		enableResize = a.config.EnableImageResize
+	}
+
+	httpClient := fetcher.NewSharedHTTPClient()
+	te := mp3.NewTagEditorWithOptions(maxArtworkSize, enableResize)
+	lf := fetcher.NewLyricsFetcherWithOptions(geniusKey, httpClient)
+	af := fetcher.NewCachedArtworkFetcher(a.batchCtx, fetcher.NewArtworkFetcherWithClient(httpClient), 0)
+	a.batchService = enrich.NewService(te, lf, af)
 }
 
 func (a *App) batchFetchLyrics() tea.Cmd {
@@ -96,6 +118,7 @@ func (a *App) batchFetchLyrics() tea.Cmd {
 	}
 
 	a.startBatchContext()
+	a.initBatchService()
 	a.isBatchProcessing = true
 	a.batchTotal = len(selectedFiles)
 	a.batchProcessed = 0
@@ -116,6 +139,7 @@ func (a *App) batchFetchArtwork() tea.Cmd {
 	}
 
 	a.startBatchContext()
+	a.initBatchService()
 	a.isBatchProcessing = true
 	a.batchTotal = len(selectedFiles)
 	a.batchProcessed = 0
@@ -136,6 +160,7 @@ func (a *App) batchFetchBoth() tea.Cmd {
 	}
 
 	a.startBatchContext()
+	a.initBatchService()
 	a.isBatchProcessing = true
 	a.batchTotal = len(selectedFiles)
 	a.batchProcessed = 0

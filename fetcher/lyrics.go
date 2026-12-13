@@ -19,23 +19,33 @@ type LyricsFetcher interface {
 type lyricsFetcher struct {
 	client       *http.Client
 	geniusAPIKey string
+
+	geniusLimiter      *providerLimiter
+	azLimiter          *providerLimiter
+	lyricsOvhLimiter   *providerLimiter
+	chartLyricsLimiter *providerLimiter
 }
 
 func NewLyricsFetcher() LyricsFetcher {
-	return &lyricsFetcher{
-		client: &http.Client{
-			Timeout: 15 * time.Second,
-		},
-		geniusAPIKey: "",
-	}
+	return NewLyricsFetcherWithOptions("", nil)
 }
 
 func NewLyricsFetcherWithConfig(geniusAPIKey string) LyricsFetcher {
+	return NewLyricsFetcherWithOptions(geniusAPIKey, nil)
+}
+
+// NewLyricsFetcherWithOptions creates a LyricsFetcher sharing the provided HTTP client.
+func NewLyricsFetcherWithOptions(geniusAPIKey string, client *http.Client) LyricsFetcher {
+	if client == nil {
+		client = NewSharedHTTPClient()
+	}
 	return &lyricsFetcher{
-		client: &http.Client{
-			Timeout: 15 * time.Second,
-		},
-		geniusAPIKey: geniusAPIKey,
+		client:             client,
+		geniusAPIKey:       geniusAPIKey,
+		geniusLimiter:      newProviderLimiter(3, 150*time.Millisecond),
+		azLimiter:          newProviderLimiter(2, 250*time.Millisecond),
+		lyricsOvhLimiter:   newProviderLimiter(4, 100*time.Millisecond),
+		chartLyricsLimiter: newProviderLimiter(2, 200*time.Millisecond),
 	}
 }
 
@@ -237,18 +247,17 @@ func (lf *lyricsFetcher) fetchFromGenius(ctx context.Context, title, artist stri
 	searchURL := fmt.Sprintf("https://api.genius.com/search?q=%s",
 		url.QueryEscape(fmt.Sprintf("%s %s", artist, title)))
 
-	req, err := http.NewRequestWithContext(ctx, "GET", searchURL, nil)
-	if err != nil {
-		return "", err
-	}
-
-	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36")
-
-	if lf.geniusAPIKey != "" {
-		req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", lf.geniusAPIKey))
-	}
-
-	resp, err := lf.client.Do(req)
+	resp, err := doWithRetry(ctx, lf.client, lf.geniusLimiter, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, "GET", searchURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36")
+		if lf.geniusAPIKey != "" {
+			req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", lf.geniusAPIKey))
+		}
+		return req, nil
+	})
 	if err != nil {
 		return "", err
 	}
@@ -404,14 +413,14 @@ func (lf *lyricsFetcher) calculateSimilarity(s1, s2 string) float64 {
 }
 
 func (lf *lyricsFetcher) scrapeGeniusLyrics(ctx context.Context, geniusURL string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", geniusURL, nil)
-	if err != nil {
-		return "", err
-	}
-
-	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36")
-
-	resp, err := lf.client.Do(req)
+	resp, err := doWithRetry(ctx, lf.client, lf.geniusLimiter, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, "GET", geniusURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36")
+		return req, nil
+	})
 	if err != nil {
 		return "", err
 	}
@@ -513,14 +522,14 @@ func (lf *lyricsFetcher) fetchFromAZLyrics(ctx context.Context, title, artist st
 
 	azURL := fmt.Sprintf("https://www.azlyrics.com/lyrics/%s/%s.html", artistSlug, titleSlug)
 
-	req, err := http.NewRequestWithContext(ctx, "GET", azURL, nil)
-	if err != nil {
-		return "", err
-	}
-
-	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36")
-
-	resp, err := lf.client.Do(req)
+	resp, err := doWithRetry(ctx, lf.client, lf.azLimiter, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, "GET", azURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36")
+		return req, nil
+	})
 	if err != nil {
 		return "", err
 	}
@@ -589,12 +598,9 @@ func (lf *lyricsFetcher) fetchFromLyricsOvh(ctx context.Context, title, artist s
 		url.QueryEscape(cleanArtist),
 		url.QueryEscape(cleanTitle))
 
-	req, err := http.NewRequestWithContext(ctx, "GET", searchURL, nil)
-	if err != nil {
-		return "", err
-	}
-
-	resp, err := lf.client.Do(req)
+	resp, err := doWithRetry(ctx, lf.client, lf.lyricsOvhLimiter, func() (*http.Request, error) {
+		return http.NewRequestWithContext(ctx, "GET", searchURL, nil)
+	})
 	if err != nil {
 		return "", err
 	}
@@ -639,13 +645,14 @@ func (lf *lyricsFetcher) fetchFromChartLyrics(ctx context.Context, title, artist
 	searchURL := fmt.Sprintf("http://api.chartlyrics.com/apiv1.asmx/SearchLyricDirect?artist=%s&song=%s",
 		url.QueryEscape(a), url.QueryEscape(t))
 
-	req, err := http.NewRequestWithContext(ctx, "GET", searchURL, nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("User-Agent", "tagTonic/1.0")
-
-	resp, err := lf.client.Do(req)
+	resp, err := doWithRetry(ctx, lf.client, lf.chartLyricsLimiter, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, "GET", searchURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "tagTonic/1.0")
+		return req, nil
+	})
 	if err != nil {
 		return "", err
 	}

@@ -26,15 +26,32 @@ type artworkFetcher struct {
 	itunesBaseURL string
 	mbBaseURL     string
 	caaBaseURL    string
+
+	mbLimiter       *providerLimiter
+	itunesLimiter   *providerLimiter
+	deezerLimiter   *providerLimiter
+	downloadLimiter *providerLimiter
 }
 
 func NewArtworkFetcher() ArtworkFetcher {
+	return NewArtworkFetcherWithClient(NewSharedHTTPClient())
+}
+
+// NewArtworkFetcherWithClient creates an ArtworkFetcher sharing the provided HTTP client.
+func NewArtworkFetcherWithClient(client *http.Client) ArtworkFetcher {
+	if client == nil {
+		client = NewSharedHTTPClient()
+	}
 	return &artworkFetcher{
-		client:        &http.Client{Timeout: 15 * time.Second},
-		deezerBaseURL: "https://api.deezer.com",
-		itunesBaseURL: "https://itunes.apple.com",
-		mbBaseURL:     "https://musicbrainz.org",
-		caaBaseURL:    "https://coverartarchive.org",
+		client:          client,
+		deezerBaseURL:   "https://api.deezer.com",
+		itunesBaseURL:   "https://itunes.apple.com",
+		mbBaseURL:       "https://musicbrainz.org",
+		caaBaseURL:      "https://coverartarchive.org",
+		mbLimiter:       newProviderLimiter(1, 1100*time.Millisecond),
+		itunesLimiter:   newProviderLimiter(4, 100*time.Millisecond),
+		deezerLimiter:   newProviderLimiter(4, 100*time.Millisecond),
+		downloadLimiter: newProviderLimiter(6, 0),
 	}
 }
 
@@ -167,13 +184,14 @@ func (af *artworkFetcher) searchMusicBrainz(ctx context.Context, title, artist, 
 	query := strings.Join(queryParts, " AND ")
 	mbURL := fmt.Sprintf("%s/ws/2/release/?query=%s&fmt=json&limit=5", af.mbBaseURL, url.QueryEscape(query))
 
-	req, err := http.NewRequestWithContext(ctx, "GET", mbURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "tagTonic/1.0 (https://github.com/capable-average/tagTonic)")
-
-	resp, err := af.client.Do(req)
+	resp, err := doWithRetry(ctx, af.client, af.mbLimiter, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, "GET", mbURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "tagTonic/1.0 (https://github.com/capable-average/tagTonic)")
+		return req, nil
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -262,12 +280,9 @@ func (af *artworkFetcher) searchITunes(ctx context.Context, title, artist, album
 	searchURL := fmt.Sprintf("%s/search?term=%s&entity=album&limit=5",
 		af.itunesBaseURL, url.QueryEscape(searchTerm))
 
-	req, err := http.NewRequestWithContext(ctx, "GET", searchURL, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	resp, err := af.client.Do(req)
+	resp, err := doWithRetry(ctx, af.client, af.itunesLimiter, func() (*http.Request, error) {
+		return http.NewRequestWithContext(ctx, "GET", searchURL, nil)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -351,12 +366,9 @@ func (af *artworkFetcher) searchDeezer(ctx context.Context, title, artist, album
 	searchURL := fmt.Sprintf("%s/search?q=%s&limit=5",
 		af.deezerBaseURL, url.QueryEscape(searchTerm))
 
-	req, err := http.NewRequestWithContext(ctx, "GET", searchURL, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	resp, err := af.client.Do(req)
+	resp, err := doWithRetry(ctx, af.client, af.deezerLimiter, func() (*http.Request, error) {
+		return http.NewRequestWithContext(ctx, "GET", searchURL, nil)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -434,13 +446,14 @@ func (af *artworkFetcher) searchDeezer(ctx context.Context, title, artist, album
 }
 
 func (af *artworkFetcher) downloadImage(ctx context.Context, imageURL string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", imageURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "tagTonic/1.0 (https://github.com/capable-average/tagTonic)")
-
-	resp, err := af.client.Do(req)
+	resp, err := doWithRetry(ctx, af.client, af.downloadLimiter, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, "GET", imageURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "tagTonic/1.0 (https://github.com/capable-average/tagTonic)")
+		return req, nil
+	})
 	if err != nil {
 		return nil, err
 	}

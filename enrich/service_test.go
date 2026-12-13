@@ -143,3 +143,31 @@ func TestEnrichFile_ContextCancellationPreventsWrite(t *testing.T) {
 		t.Fatalf("expected OutcomeWriteFailed with context.Canceled, got outcome=%v err=%v", res.LyricsOutcome, res.WriteErr)
 	}
 }
+
+func TestEnrichFile_PrefersAlbumArtistForArtwork(t *testing.T) {
+	ed := &fakeEditor{
+		tags: &mp3.MP3Tags{
+			Title:       "Song",
+			Artist:      "Track Artist feat. Guest",
+			AlbumArtist: "Main Album Artist",
+			Album:       "Compilation",
+		},
+	}
+	var gotArtworkArtist string
+	svc := NewService(
+		ed,
+		fakeLyrics{fn: func(context.Context, string, string) (string, error) { return "", nil }},
+		fakeArtwork{fn: func(_ context.Context, _, artist, _ string) ([]byte, error) {
+			gotArtworkArtist = artist
+			return []byte{1, 2, 3}, nil
+		}},
+	)
+
+	res := svc.EnrichFile(context.Background(), "song.mp3", Options{Artwork: true})
+	if res.ArtworkOutcome != fetcher.OutcomeUpdated {
+		t.Fatalf("expected OutcomeUpdated, got %v", res.ArtworkOutcome)
+	}
+	if gotArtworkArtist != "Main Album Artist" {
+		t.Fatalf("expected AlbumArtist 'Main Album Artist', got %q", gotArtworkArtist)
+	}
+}
