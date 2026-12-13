@@ -48,6 +48,19 @@ func TestLoadAndSaveConfig_PrimaryAndLegacyPaths(t *testing.T) {
 	if cfgNew.GeniusAPIKey != "new-key" || cfgNew.MaxArtworkSize != 800 {
 		t.Fatalf("expected saved config to load, got %+v", cfgNew)
 	}
+
+	// LoadConfigFrom explicit path.
+	customPath := filepath.Join(t.TempDir(), "custom.yaml")
+	if err := os.WriteFile(customPath, []byte("genius_api_key: custom-key\nmax_artwork_size: 640\n"), 0644); err != nil {
+		t.Fatalf("write custom: %v", err)
+	}
+	cfgCustom, err := LoadConfigFrom(customPath)
+	if err != nil {
+		t.Fatalf("LoadConfigFrom: %v", err)
+	}
+	if cfgCustom.GeniusAPIKey != "custom-key" || cfgCustom.MaxArtworkSize != 640 {
+		t.Fatalf("unexpected custom config: %+v", cfgCustom)
+	}
 }
 
 func TestValidateConfig(t *testing.T) {

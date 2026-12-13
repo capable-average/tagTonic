@@ -1180,11 +1180,15 @@ func initLogging() error {
 }
 
 func Run() error {
+	return RunWithConfigPath("")
+}
+
+func RunWithConfigPath(configPath string) error {
 	if err := initLogging(); err != nil {
 		return err
 	}
 
-	cfg, _ := config.LoadConfig()
+	cfg, _ := config.LoadConfigFrom(configPath)
 	startDir := "."
 	if cfg != nil && cfg.DefaultDirectory != "" {
 		startDir = cfg.DefaultDirectory

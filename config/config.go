@@ -48,22 +48,32 @@ func DefaultConfig() *Config {
 }
 
 func LoadConfig() (*Config, error) {
+	return LoadConfigFrom("")
+}
+
+// LoadConfigFrom loads configuration from configPath when non-empty,
+// otherwise searching standard config directories.
+func LoadConfigFrom(configPath string) (*Config, error) {
 	config := DefaultConfig()
 
-	home, err := homedir.Dir()
-	if err != nil {
-		return nil, fmt.Errorf("failed to find home directory: %w", err)
-	}
-
 	v := viper.New()
-	configDir := filepath.Join(home, ".config", "tagtonic")
-	legacyConfigDir := filepath.Join(home, ".config", "tagTonic")
-	v.AddConfigPath(configDir)
-	v.AddConfigPath(legacyConfigDir)
-	v.AddConfigPath(home)
-	v.AddConfigPath(".")
-	v.SetConfigName("config")
-	v.SetConfigType("yaml")
+	if configPath != "" {
+		v.SetConfigFile(configPath)
+	} else {
+		home, err := homedir.Dir()
+		if err != nil {
+			return nil, fmt.Errorf("failed to find home directory: %w", err)
+		}
+
+		configDir := filepath.Join(home, ".config", "tagtonic")
+		legacyConfigDir := filepath.Join(home, ".config", "tagTonic")
+		v.AddConfigPath(configDir)
+		v.AddConfigPath(legacyConfigDir)
+		v.AddConfigPath(home)
+		v.AddConfigPath(".")
+		v.SetConfigName("config")
+		v.SetConfigType("yaml")
+	}
 
 	v.AutomaticEnv()
 
@@ -71,6 +81,8 @@ func LoadConfig() (*Config, error) {
 		if err := v.Unmarshal(config); err != nil {
 			return nil, fmt.Errorf("failed to unmarshal config: %w", err)
 		}
+	} else if configPath != "" {
+		return nil, fmt.Errorf("failed to read config %s: %w", configPath, err)
 	}
 
 	return config, nil

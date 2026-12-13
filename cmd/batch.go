@@ -189,7 +189,7 @@ func processBatchConcurrently(ctx context.Context, files []string, opts BatchOpt
 		numWorkers = 20
 	}
 
-	cfg, err := config.LoadConfig()
+	cfg, err := config.LoadConfigFrom(cfgFile)
 	if err != nil {
 		logrus.Debugf("Failed to load config, using defaults: %v", err)
 		cfg = config.DefaultConfig()
