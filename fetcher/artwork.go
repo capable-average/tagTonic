@@ -62,6 +62,11 @@ type artworkCandidate struct {
 	urls         []string
 }
 
+type artworkProvider struct {
+	name string
+	fn   func(context.Context, string, string, string) ([]artworkCandidate, error)
+}
+
 func (af *artworkFetcher) Fetch(ctx context.Context, title, artist, album string) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -73,16 +78,34 @@ func (af *artworkFetcher) Fetch(ctx context.Context, title, artist, album string
 		return nil, fmt.Errorf("at least one of title, artist, or album is required")
 	}
 
-	type providerFn func(context.Context, string, string, string) ([]artworkCandidate, error)
-	sources := []struct {
-		name string
-		fn   providerFn
-	}{
-		{"musicbrainz", af.searchMusicBrainz},
+	// Tier 1: fast JSON APIs (iTunes + Deezer). Avoids hitting MusicBrainz's
+	// 1.1s/req rate limiter when a confident match is already available.
+	tier1 := []artworkProvider{
 		{"itunes", af.searchITunes},
 		{"deezer", af.searchDeezer},
 	}
+	if data, err := af.fetchFromProviders(ctx, title, artist, album, tier1); err == nil {
+		return data, nil
+	} else if ctx.Err() != nil {
+		return nil, ctx.Err()
+	} else {
+		// Tier 2: rate-limited MusicBrainz + Cover Art Archive fallback.
+		tier2 := []artworkProvider{
+			{"musicbrainz", af.searchMusicBrainz},
+		}
+		if data2, err2 := af.fetchFromProviders(ctx, title, artist, album, tier2); err2 == nil {
+			return data2, nil
+		} else if ctx.Err() != nil {
+			return nil, ctx.Err()
+		} else if !errors.Is(err, ErrNotFound) {
+			return nil, err
+		} else {
+			return nil, err2
+		}
+	}
+}
 
+func (af *artworkFetcher) fetchFromProviders(ctx context.Context, title, artist, album string, sources []artworkProvider) ([]byte, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
@@ -94,13 +117,13 @@ func (af *artworkFetcher) Fetch(ctx context.Context, title, artist, album string
 
 	results := make(chan providerResult, len(sources))
 	for _, s := range sources {
-		go func(name string, fn providerFn) {
-			cands, err := fn(reqCtx, title, artist, album)
+		go func(p artworkProvider) {
+			cands, err := p.fn(reqCtx, title, artist, album)
 			select {
-			case results <- providerResult{source: name, candidates: cands, err: err}:
+			case results <- providerResult{source: p.name, candidates: cands, err: err}:
 			case <-reqCtx.Done():
 			}
-		}(s.name, s.fn)
+		}(s)
 	}
 
 	var allCandidates []artworkCandidate

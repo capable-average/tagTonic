@@ -6,6 +6,9 @@ GO=go
 VERSION?=$(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS=-ldflags "-X github.com/capable-average/tagTonic/cmd.version=$(VERSION)"
 GOFLAGS=
+PREFIX ?= $(HOME)/go
+BINDIR ?= $(PREFIX)/bin
+DESTDIR ?=
 
 help:
 	@echo "Available targets:"
@@ -44,6 +47,10 @@ clean:
 	$(GO) clean
 	rm -rf ./$(BUILD_DIR)
 
-install:
+deps:
 	$(GO) mod tidy
 	$(GO) mod download
+
+install: build
+	install -d "$(DESTDIR)$(BINDIR)"
+	install -m 755 "$(BUILD_DIR)/$(BINARY_NAME)" "$(DESTDIR)$(BINDIR)/$(BINARY_NAME)"

@@ -284,3 +284,76 @@ func TestArtworkFetch_MalformedJSONAndOversizedImage(t *testing.T) {
 		t.Fatalf("expected operational size-limit error on oversized artwork, got %v", err)
 	}
 }
+
+func TestArtworkFetch_TwoTierSkipsMusicBrainzAndFallsBack(t *testing.T) {
+	goodImg := tinyPNG(t)
+	var mbCalls int
+
+	var srv1 *httptest.Server
+	srv1 = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/search") && strings.Contains(r.URL.RawQuery, "entity=album"):
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"resultCount":1,"results":[{"artistName":"Daft Punk","collectionName":"Discovery","artworkUrl100":"%s/img/100x100"}]}`, srv1.URL)
+		case strings.HasPrefix(r.URL.Path, "/ws/2/release/"):
+			mbCalls++
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"releases":[]}`)
+		case r.URL.Path == "/img/500x500":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(goodImg)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"data":[]}`)
+		}
+	}))
+	defer srv1.Close()
+
+	af1 := &artworkFetcher{
+		client:        srv1.Client(),
+		deezerBaseURL: srv1.URL,
+		itunesBaseURL: srv1.URL,
+		mbBaseURL:     srv1.URL,
+		caaBaseURL:    srv1.URL,
+	}
+	got, err := af1.Fetch(context.Background(), "One More Time", "Daft Punk", "Discovery")
+	if err != nil || !bytes.Equal(got, goodImg) {
+		t.Fatalf("tier 1 fetch failed: err=%v", err)
+	}
+	if mbCalls != 0 {
+		t.Fatalf("expected 0 MusicBrainz calls when Tier 1 matches, got %d", mbCalls)
+	}
+
+	// Now Tier 1 misses, so Tier 2 (MusicBrainz + Cover Art Archive) must run.
+	var srv2 *httptest.Server
+	srv2 = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/ws/2/release/"):
+			mbCalls++
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"releases":[{"id":"rel-1","title":"Discovery","artist-credit":[{"name":"Daft Punk"}]}]}`)
+		case r.URL.Path == "/release/rel-1/front-500":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(goodImg)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"resultCount":0,"results":[],"data":[]}`)
+		}
+	}))
+	defer srv2.Close()
+
+	af2 := &artworkFetcher{
+		client:        srv2.Client(),
+		deezerBaseURL: srv2.URL,
+		itunesBaseURL: srv2.URL,
+		mbBaseURL:     srv2.URL,
+		caaBaseURL:    srv2.URL,
+	}
+	got2, err := af2.Fetch(context.Background(), "One More Time", "Daft Punk", "Discovery")
+	if err != nil || !bytes.Equal(got2, goodImg) {
+		t.Fatalf("tier 2 fallback failed: err=%v", err)
+	}
+	if mbCalls != 1 {
+		t.Fatalf("expected 1 MusicBrainz fallback call, got %d", mbCalls)
+	}
+}
