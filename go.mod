@@ -1,4 +1,4 @@
-module tagTonic
+module github.com/capable-average/tagTonic
 
 go 1.27.5
 

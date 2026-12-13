@@ -319,6 +319,65 @@ func TestReadTags_ReadsAlbumArtist(t *testing.T) {
 	}
 }
 
+func TestEditTags_RepeatedUpdatesMalformedAndUnwritableDir(t *testing.T) {
+	audio := []byte("AUDIO-PAYLOAD-REPEAT")
+	mp3Path := createTestMP3(t, 0644, audio, func(tag *id3v2.Tag) {
+		tag.SetTitle("V1")
+	})
+
+	editor := NewTagEditor()
+	for _, tc := range []struct {
+		title string
+		year  int
+	}{
+		{"V2", 2021},
+		{"V3", 2022},
+		{"V4", 2023},
+	} {
+		if err := editor.EditTags(mp3Path, TagUpdates{Title: tc.title, Year: tc.year}); err != nil {
+			t.Fatalf("repeated EditTags (%s): %v", tc.title, err)
+		}
+		got, err := editor.ReadTags(mp3Path)
+		if err != nil {
+			t.Fatalf("ReadTags (%s): %v", tc.title, err)
+		}
+		if got.Title != tc.title || got.Year != tc.year {
+			t.Fatalf("got (%q, %d), want (%q, %d)", got.Title, got.Year, tc.title, tc.year)
+		}
+	}
+
+	raw, err := os.ReadFile(mp3Path)
+	if err != nil || !bytes.HasSuffix(raw, audio) {
+		t.Fatalf("audio payload corrupted after repeated updates")
+	}
+
+	// Non-existent / malformed file.
+	if _, err := editor.ReadTags(filepath.Join(t.TempDir(), "missing.mp3")); err == nil {
+		t.Fatalf("expected ReadTags error on missing file")
+	}
+	badFile := filepath.Join(t.TempDir(), "short.mp3")
+	_ = os.WriteFile(badFile, []byte("ID3"), 0644)
+	if _, err := editor.ReadTags(badFile); err == nil {
+		t.Fatalf("expected ReadTags error on malformed short file")
+	}
+
+	// Unwritable directory (skip if running as root).
+	if os.Geteuid() != 0 {
+		roDir := t.TempDir()
+		roFile := filepath.Join(roDir, "ro.mp3")
+		if err := os.WriteFile(roFile, audio, 0644); err != nil {
+			t.Fatalf("write roFile: %v", err)
+		}
+		if err := os.Chmod(roDir, 0555); err != nil {
+			t.Fatalf("chmod roDir: %v", err)
+		}
+		defer os.Chmod(roDir, 0755)
+		if err := editor.EditTags(roFile, TagUpdates{Title: "Fail"}); err == nil {
+			t.Fatalf("expected EditTags error in read-only directory")
+		}
+	}
+}
+
 func BenchmarkResizeArtwork(b *testing.B) {
 	img := image.NewRGBA(image.Rect(0, 0, 1200, 1200))
 	var buf bytes.Buffer

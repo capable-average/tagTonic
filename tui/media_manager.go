@@ -2,8 +2,8 @@ package tui
 
 import (
 	"context"
-	"tagTonic/config"
-	"tagTonic/fetcher"
+	"github.com/capable-average/tagTonic/config"
+	"github.com/capable-average/tagTonic/fetcher"
 
 	tea "github.com/charmbracelet/bubbletea"
 )

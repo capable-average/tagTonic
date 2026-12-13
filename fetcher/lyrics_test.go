@@ -81,4 +81,86 @@ func TestLyricsFetch_ErrorClassificationAndBoundedBody(t *testing.T) {
 	if err == nil || errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected operational error on 500, got %v", err)
 	}
+
+	// Oversized HTML response on AZLyrics must be rejected.
+	lfOversized := &lyricsFetcher{
+		client: &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if strings.Contains(r.URL.Host, "azlyrics.com") {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       io.NopCloser(strings.NewReader(strings.Repeat("x", int(maxHTMLResponseBytes)+100))),
+						Header:     make(http.Header),
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Body:       io.NopCloser(strings.NewReader("")),
+					Header:     make(http.Header),
+				}, nil
+			}),
+		},
+	}
+	_, err = lfOversized.Fetch(context.Background(), "Track", "Artist")
+	if err == nil || errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected operational error on oversized HTML, got %v", err)
+	}
+}
+
+func TestLyricsFetch_ProvidersSuccess(t *testing.T) {
+	tests := []struct {
+		name string
+		host string
+		body string
+		want string
+	}{
+		{
+			name: "lyrics.ovh JSON",
+			host: "api.lyrics.ovh",
+			body: `{"lyrics":"Line one\nLine two\nLine three"}`,
+			want: "Line one\nLine two\nLine three",
+		},
+		{
+			name: "chartlyrics XML",
+			host: "api.chartlyrics.com",
+			body: `<GetLyricResult><Lyric>Hello world! Next line.</Lyric></GetLyricResult>`,
+			want: "Hello world!\nNext line.",
+		},
+		{
+			name: "azlyrics HTML",
+			host: "www.azlyrics.com",
+			body: `<html><!-- Usage of azlyrics.com content --><div>First line of the song<br>Second line of the song</div></html>`,
+			want: "First line of the song\nSecond line of the song",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			lf := &lyricsFetcher{
+				client: &http.Client{
+					Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+						if strings.Contains(r.URL.Host, tc.host) {
+							return &http.Response{
+								StatusCode: http.StatusOK,
+								Body:       io.NopCloser(strings.NewReader(tc.body)),
+								Header:     make(http.Header),
+							}, nil
+						}
+						return &http.Response{
+							StatusCode: http.StatusNotFound,
+							Body:       io.NopCloser(strings.NewReader("")),
+							Header:     make(http.Header),
+						}, nil
+					}),
+				},
+			}
+			got, err := lf.Fetch(context.Background(), "Track", "Artist")
+			if err != nil {
+				t.Fatalf("Fetch failed: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
 }

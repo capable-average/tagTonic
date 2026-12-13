@@ -13,12 +13,13 @@ import (
 var (
 	cfgFile string
 	verbose bool
+	version = "dev"
 )
 
 var rootCmd = &cobra.Command{
-	Use:   "tagTonic",
+	Use:   "tagtonic",
 	Short: "A powerful MP3 tag editor with TUI interface",
-	Long: `tagTonic is a modern CLI and TUI application for editing MP3 tags.
+	Long: `tagtonic is a modern CLI and TUI application for editing MP3 tags.
 	
 Features:
 - Manual MP3 tag editing (title, artist, album, lyrics, artwork)
@@ -28,11 +29,11 @@ Features:
 - Image preview and engaging UI with lipgloss
 
 Examples:
-  tagTonic edit song.mp3
-  tagTonic fetch --lyrics --artwork song.mp3
-  tagTonic batch --dir ./music/
-  tagTonic tui`,
-	Version: "1.0.0",
+  tagtonic edit song.mp3
+  tagtonic fetch --lyrics --artwork song.mp3
+  tagtonic batch --dir ./music/
+  tagtonic tui`,
+	Version: version,
 }
 
 func Execute() error {
@@ -42,7 +43,7 @@ func Execute() error {
 func init() {
 	cobra.OnInitialize(initConfig)
 
-	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "", "config file (default is $HOME/.tagTonic.yaml)")
+	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "", "config file (default is $HOME/.tagtonic.yaml)")
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "verbose output")
 }
 
@@ -57,15 +58,17 @@ func initConfig() {
 		}
 
 		viper.AddConfigPath(home)
-		viper.SetConfigName(".tagTonic")
+		viper.SetConfigName(".tagtonic")
 	}
 
 	viper.AutomaticEnv()
 
-	if err := viper.ReadInConfig(); err == nil {
-		if verbose {
-			fmt.Println("Using config file:", viper.ConfigFileUsed())
-		}
+	if err := viper.ReadInConfig(); err != nil && cfgFile == "" {
+		viper.SetConfigName(".tagTonic")
+		_ = viper.ReadInConfig()
+	}
+	if verbose && viper.ConfigFileUsed() != "" {
+		fmt.Println("Using config file:", viper.ConfigFileUsed())
 	}
 
 	if verbose {

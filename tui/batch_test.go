@@ -5,9 +5,9 @@ import (
 	"errors"
 	"testing"
 
-	"tagTonic/enrich"
-	"tagTonic/fetcher"
-	"tagTonic/mp3"
+	"github.com/capable-average/tagTonic/enrich"
+	"github.com/capable-average/tagTonic/fetcher"
+	"github.com/capable-average/tagTonic/mp3"
 )
 
 type mockEditor struct {

@@ -8,10 +8,10 @@ import (
 	"sync"
 	"syscall"
 
-	"tagTonic/config"
-	"tagTonic/enrich"
-	"tagTonic/fetcher"
-	"tagTonic/mp3"
+	"github.com/capable-average/tagTonic/config"
+	"github.com/capable-average/tagTonic/enrich"
+	"github.com/capable-average/tagTonic/fetcher"
+	"github.com/capable-average/tagTonic/mp3"
 
 	"github.com/schollz/progressbar/v3"
 	"github.com/sirupsen/logrus"
@@ -50,9 +50,9 @@ Exit codes:
      read/write failures, or provider/network/parse errors).
 
 Examples:
-  tagTonic batch --dir ./music/ --lyrics --artwork
-  tagTonic batch --dir ./music/ --pattern "*.mp3" --lyrics
-  tagTonic batch --dir ./music/ --recursive --artwork`,
+  tagtonic batch --dir ./music/ --lyrics --artwork
+  tagtonic batch --dir ./music/ --pattern "*.mp3" --lyrics
+  tagtonic batch --dir ./music/ --recursive --artwork`,
 	Run: func(cmd *cobra.Command, args []string) {
 		if !batchLyrics && !batchArtwork {
 			logrus.Info("No action flags provided (use --lyrics and/or --artwork)")

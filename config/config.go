@@ -56,8 +56,10 @@ func LoadConfig() (*Config, error) {
 	}
 
 	v := viper.New()
-	configDir := filepath.Join(home, ".config", "tagTonic")
+	configDir := filepath.Join(home, ".config", "tagtonic")
+	legacyConfigDir := filepath.Join(home, ".config", "tagTonic")
 	v.AddConfigPath(configDir)
+	v.AddConfigPath(legacyConfigDir)
 	v.AddConfigPath(home)
 	v.AddConfigPath(".")
 	v.SetConfigName("config")
@@ -80,7 +82,7 @@ func SaveConfig(config *Config) error {
 		return fmt.Errorf("failed to find home directory: %w", err)
 	}
 
-	configDir := filepath.Join(home, ".config", "tagTonic")
+	configDir := filepath.Join(home, ".config", "tagtonic")
 	if err := os.MkdirAll(configDir, 0755); err != nil {
 		return fmt.Errorf("failed to create config directory: %w", err)
 	}
@@ -112,7 +114,7 @@ func GetConfigPath() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".config", "tagTonic", "config.yaml"), nil
+	return filepath.Join(home, ".config", "tagtonic", "config.yaml"), nil
 }
 
 func CreateDefaultConfig() error {

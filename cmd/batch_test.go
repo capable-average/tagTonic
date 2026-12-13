@@ -4,13 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 
-	"tagTonic/enrich"
-	"tagTonic/fetcher"
-	"tagTonic/mp3"
+	"github.com/capable-average/tagTonic/enrich"
+	"github.com/capable-average/tagTonic/fetcher"
+	"github.com/capable-average/tagTonic/mp3"
 )
 
 type stubTagEditor struct {
@@ -156,4 +158,31 @@ type stubArtworkFetcherFunc func(context.Context, string, string, string) ([]byt
 
 func (f stubArtworkFetcherFunc) Fetch(ctx context.Context, title, artist, album string) ([]byte, error) {
 	return f(ctx, title, artist, album)
+}
+
+func TestFindMP3Files_RecursiveAndPattern(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "album")
+	if err := os.MkdirAll(sub, 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	for _, p := range []string{
+		filepath.Join(root, "01.mp3"),
+		filepath.Join(root, "cover.jpg"),
+		filepath.Join(sub, "02.mp3"),
+	} {
+		if err := os.WriteFile(p, []byte("x"), 0644); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+
+	nonRec, err := findMP3Files(root, "*.mp3", false)
+	if err != nil || len(nonRec) != 1 {
+		t.Fatalf("expected 1 non-recursive mp3, got %v (err=%v)", nonRec, err)
+	}
+
+	rec, err := findMP3Files(root, "*.mp3", true)
+	if err != nil || len(rec) != 2 {
+		t.Fatalf("expected 2 recursive mp3s, got %v (err=%v)", rec, err)
+	}
 }

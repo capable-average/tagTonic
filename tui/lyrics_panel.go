@@ -3,9 +3,9 @@ package tui
 import (
 	"context"
 	"fmt"
+	"github.com/capable-average/tagTonic/config"
+	"github.com/capable-average/tagTonic/fetcher"
 	"strings"
-	"tagTonic/config"
-	"tagTonic/fetcher"
 )
 
 type LyricsPanel struct {

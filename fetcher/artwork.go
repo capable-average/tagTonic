@@ -189,7 +189,7 @@ func (af *artworkFetcher) searchMusicBrainz(ctx context.Context, title, artist, 
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("User-Agent", "tagTonic/1.0 (https://github.com/capable-average/tagTonic)")
+		req.Header.Set("User-Agent", "github.com/capable-average/tagTonic/1.0 (https://github.com/capable-average/tagTonic)")
 		return req, nil
 	})
 	if err != nil {
@@ -451,7 +451,7 @@ func (af *artworkFetcher) downloadImage(ctx context.Context, imageURL string) ([
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("User-Agent", "tagTonic/1.0 (https://github.com/capable-average/tagTonic)")
+		req.Header.Set("User-Agent", "github.com/capable-average/tagTonic/1.0 (https://github.com/capable-average/tagTonic)")
 		return req, nil
 	})
 	if err != nil {

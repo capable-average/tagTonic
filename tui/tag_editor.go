@@ -3,8 +3,8 @@ package tui
 import (
 	"bytes"
 	"fmt"
+	"github.com/capable-average/tagTonic/mp3"
 	"strconv"
-	"tagTonic/mp3"
 )
 
 type TagEditor struct {

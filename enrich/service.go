@@ -8,9 +8,9 @@ import (
 	"strings"
 	"sync"
 
-	"tagTonic/fetcher"
-	"tagTonic/mp3"
-	"tagTonic/utils"
+	"github.com/capable-average/tagTonic/fetcher"
+	"github.com/capable-average/tagTonic/mp3"
+	"github.com/capable-average/tagTonic/utils"
 
 	"github.com/sirupsen/logrus"
 )

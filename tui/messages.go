@@ -1,8 +1,8 @@
 package tui
 
 import (
-	"tagTonic/fetcher"
-	"tagTonic/mp3"
+	"github.com/capable-average/tagTonic/fetcher"
+	"github.com/capable-average/tagTonic/mp3"
 )
 
 type Mode int

@@ -1,7 +1,7 @@
 package main
 
 import (
-	"tagTonic/cmd"
+	"github.com/capable-average/tagTonic/cmd"
 
 	"github.com/sirupsen/logrus"
 )

@@ -7,11 +7,11 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"tagTonic/config"
-	"tagTonic/enrich"
-	"tagTonic/fetcher"
-	"tagTonic/mp3"
-	"tagTonic/utils"
+	"github.com/capable-average/tagTonic/config"
+	"github.com/capable-average/tagTonic/enrich"
+	"github.com/capable-average/tagTonic/fetcher"
+	"github.com/capable-average/tagTonic/mp3"
+	"github.com/capable-average/tagTonic/utils"
 
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
@@ -31,9 +31,9 @@ var fetchCmd = &cobra.Command{
 	Long: `Fetch lyrics and artwork from various APIs and embed them into MP3 files.
 	
 Examples:
-  tagTonic fetch song.mp3 --lyrics --artwork
-  tagTonic fetch song.mp3 --lyrics
-  tagTonic fetch song.mp3 --artwork --force`,
+  tagtonic fetch song.mp3 --lyrics --artwork
+  tagtonic fetch song.mp3 --lyrics
+  tagtonic fetch song.mp3 --artwork --force`,
 	Args: cobra.ExactArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		filePath := args[0]

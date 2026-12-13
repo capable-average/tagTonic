@@ -4,8 +4,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"tagTonic/mp3"
-	"tagTonic/utils"
+	"github.com/capable-average/tagTonic/mp3"
+	"github.com/capable-average/tagTonic/utils"
 
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
@@ -29,8 +29,8 @@ var editCmd = &cobra.Command{
 	Long: `Edit MP3 tags manually with specified values.
 	
 Examples:
-  tagTonic edit song.mp3 --title "New Title" --artist "New Artist"
-  tagTonic edit song.mp3 --lyrics "path/to/lyrics.txt" --artwork "path/to/artwork.jpg"`,
+  tagtonic edit song.mp3 --title "New Title" --artist "New Artist"
+  tagtonic edit song.mp3 --lyrics "path/to/lyrics.txt" --artwork "path/to/artwork.jpg"`,
 	Args: cobra.ExactArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		filePath := args[0]

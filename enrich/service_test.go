@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"tagTonic/fetcher"
-	"tagTonic/mp3"
+	"github.com/capable-average/tagTonic/fetcher"
+	"github.com/capable-average/tagTonic/mp3"
 )
 
 type fakeEditor struct {

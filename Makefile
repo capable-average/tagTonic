@@ -1,8 +1,10 @@
 .PHONY: build run test test-race lint fmt check clean help install
 
-BINARY_NAME=tagTonic
+BINARY_NAME=tagtonic
 BUILD_DIR=build
 GO=go
+VERSION?=$(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+LDFLAGS=-ldflags "-X github.com/capable-average/tagTonic/cmd.version=$(VERSION)"
 GOFLAGS=
 
 help:
@@ -19,7 +21,7 @@ help:
 
 build:
 	mkdir -p $(BUILD_DIR)
-	$(GO) build $(GOFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME) .
+	$(GO) build $(GOFLAGS) $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME) .
 
 run: build
 	./$(BUILD_DIR)/$(BINARY_NAME) tui

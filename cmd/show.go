@@ -8,9 +8,9 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"tagTonic/mp3"
-	"tagTonic/tui"
-	"tagTonic/utils"
+	"github.com/capable-average/tagTonic/mp3"
+	"github.com/capable-average/tagTonic/tui"
+	"github.com/capable-average/tagTonic/utils"
 
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"

@@ -1,7 +1,7 @@
 package cmd
 
 import (
-	"tagTonic/tui"
+	"github.com/capable-average/tagTonic/tui"
 
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"

@@ -2,8 +2,8 @@ package tui
 
 import (
 	"fmt"
+	"github.com/capable-average/tagTonic/mp3"
 	"strconv"
-	"tagTonic/mp3"
 )
 
 type BulkTagEditor struct {

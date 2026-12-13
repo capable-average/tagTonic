@@ -650,7 +650,7 @@ func (lf *lyricsFetcher) fetchFromChartLyrics(ctx context.Context, title, artist
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("User-Agent", "tagTonic/1.0")
+		req.Header.Set("User-Agent", "github.com/capable-average/tagTonic/1.0")
 		return req, nil
 	})
 	if err != nil {

@@ -235,3 +235,52 @@ func TestArtworkFetch_ContextCancellationReachesHTTP(t *testing.T) {
 		t.Fatalf("Fetch did not abort promptly on context cancellation")
 	}
 }
+
+func TestArtworkFetch_MalformedJSONAndOversizedImage(t *testing.T) {
+	srvMalformed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{not-valid-json`))
+	}))
+	defer srvMalformed.Close()
+
+	afMalformed := &artworkFetcher{
+		client:        srvMalformed.Client(),
+		deezerBaseURL: srvMalformed.URL,
+		itunesBaseURL: srvMalformed.URL,
+		mbBaseURL:     srvMalformed.URL,
+		caaBaseURL:    srvMalformed.URL,
+	}
+	_, err := afMalformed.Fetch(context.Background(), "Song", "Artist", "Album")
+	if err == nil || errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected operational parse error on malformed JSON, got %v", err)
+	}
+
+	// Valid search match, but oversized artwork download (> maxArtworkDownloadBytes).
+	var srvOversized *httptest.Server
+	srvOversized = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/search") && strings.Contains(r.URL.RawQuery, "entity=album"):
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"resultCount":1,"results":[{"artistName":"Artist","collectionName":"Album","artworkUrl100":"%s/img/huge100x100"}]}`, srvOversized.URL)
+		case r.URL.Path == "/img/huge500x500" || r.URL.Path == "/img/huge100x100":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(bytes.Repeat([]byte("A"), int(maxArtworkDownloadBytes)+128))
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"releases":[],"results":[],"data":[]}`))
+		}
+	}))
+	defer srvOversized.Close()
+
+	afOversized := &artworkFetcher{
+		client:        srvOversized.Client(),
+		deezerBaseURL: srvOversized.URL,
+		itunesBaseURL: srvOversized.URL,
+		mbBaseURL:     srvOversized.URL,
+		caaBaseURL:    srvOversized.URL,
+	}
+	_, err = afOversized.Fetch(context.Background(), "Song", "Artist", "Album")
+	if err == nil || errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected operational size-limit error on oversized artwork, got %v", err)
+	}
+}

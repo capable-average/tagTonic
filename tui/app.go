@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/capable-average/tagTonic/config"
+	"github.com/capable-average/tagTonic/enrich"
+	"github.com/capable-average/tagTonic/mp3"
 	"os"
 	"path/filepath"
 	"strings"
-	"tagTonic/config"
-	"tagTonic/enrich"
-	"tagTonic/mp3"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -1080,7 +1080,7 @@ func (a *App) renderArtworkPanel(width, height int) string {
 
 func (a *App) renderHelp() string {
 	return `╔══════════════════════════════════════════════════════════════╗
-║                        tagTonic TUI Help                     ║
+║                        tagtonic TUI Help                     ║
 ╠══════════════════════════════════════════════════════════════╣
 ║ File Browser:                                                ║
 ║   ↑/↓, k/j    Navigate files                                 ║
@@ -1165,7 +1165,7 @@ func sanitizeLyricsLine(line string) string {
 }
 
 func initLogging() error {
-	logDir := filepath.Join(os.TempDir(), "tagTonic")
+	logDir := filepath.Join(os.TempDir(), "tagtonic")
 	if err := os.MkdirAll(logDir, 0o755); err != nil {
 		return err
 	}

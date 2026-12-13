@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/capable-average/tagTonic/mp3"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
@@ -12,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"tagTonic/mp3"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
