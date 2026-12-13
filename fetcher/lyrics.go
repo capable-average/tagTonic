@@ -437,34 +437,101 @@ func (lf *lyricsFetcher) scrapeGeniusLyrics(ctx context.Context, geniusURL strin
 
 	html := string(body)
 
-	patterns := []string{
-		`<div[^>]*data-lyrics-container="true"[^>]*>(.*?)</div>`,
-		`<div[^>]*class="[^"]*lyrics[^"]*"[^>]*>(.*?)</div>`,
-		`<div[^>]*id="lyrics-root"[^>]*>(.*?)</div>`,
+	containerRe := regexp.MustCompile(`(?i)<div[^>]*data-lyrics-container="true"[^>]*>`)
+	headerRe := regexp.MustCompile(`(?i)<div[^>]*(?:data-exclude-from-selection="true"|class="[^"]*LyricsHeader[^"]*")[^>]*>`)
+
+	if blocks := extractBalancedDivs(html, containerRe); len(blocks) > 0 {
+		var combined strings.Builder
+		for _, block := range blocks {
+			cleanedBlock := stripBalancedDivs(block, headerRe)
+			combined.WriteString(cleanedBlock)
+			combined.WriteByte('\n')
+		}
+		lyrics := lf.cleanHTMLLyrics(combined.String())
+		if len(strings.TrimSpace(lyrics)) > 50 {
+			return lyrics, nil
+		}
 	}
 
-	for _, pattern := range patterns {
-		re := regexp.MustCompile(`(?s)` + pattern)
-		matches := re.FindAllStringSubmatch(html, -1)
-
-		if len(matches) > 0 {
-			lyrics := ""
-			for _, match := range matches {
-				if len(match) > 1 {
-					lyrics += match[1] + "\n"
-				}
-			}
-
-			if lyrics != "" {
-				lyrics = lf.cleanHTMLLyrics(lyrics)
-				if len(strings.TrimSpace(lyrics)) > 50 {
-					return lyrics, nil
-				}
+	fallbackPatterns := []string{
+		`(?i)<div[^>]*class="[^"]*lyrics[^"]*"[^>]*>`,
+		`(?i)<div[^>]*id="lyrics-root"[^>]*>`,
+	}
+	for _, pat := range fallbackPatterns {
+		if blocks := extractBalancedDivs(html, regexp.MustCompile(pat)); len(blocks) > 0 {
+			lyrics := lf.cleanHTMLLyrics(strings.Join(blocks, "\n"))
+			if len(strings.TrimSpace(lyrics)) > 50 {
+				return lyrics, nil
 			}
 		}
 	}
 
 	return "", fmt.Errorf("%w: could not extract lyrics from genius page", ErrNotFound)
+}
+
+var divTagRe = regexp.MustCompile(`(?i)</?div(?:\s[^>]*)?>`)
+
+// extractBalancedDivs returns the inner HTML of every <div> matching openRe,
+// tracking nested <div>...</div> pairs so nested tags do not truncate content.
+func extractBalancedDivs(html string, openRe *regexp.Regexp) []string {
+	var blocks []string
+	searchFrom := 0
+	for searchFrom < len(html) {
+		loc := openRe.FindStringIndex(html[searchFrom:])
+		if loc == nil {
+			break
+		}
+		start := searchFrom + loc[1]
+		end := findMatchingDivEnd(html, start)
+		if end == -1 {
+			break
+		}
+		blocks = append(blocks, html[start:end])
+		searchFrom = end + len("</div>")
+	}
+	return blocks
+}
+
+func stripBalancedDivs(html string, openRe *regexp.Regexp) string {
+	var out strings.Builder
+	pos := 0
+	for pos < len(html) {
+		loc := openRe.FindStringIndex(html[pos:])
+		if loc == nil {
+			out.WriteString(html[pos:])
+			break
+		}
+		out.WriteString(html[pos : pos+loc[0]])
+		end := findMatchingDivEnd(html, pos+loc[1])
+		if end == -1 {
+			out.WriteString(html[pos+loc[0]:])
+			break
+		}
+		pos = end + len("</div>")
+	}
+	return out.String()
+}
+
+func findMatchingDivEnd(html string, contentStart int) int {
+	depth := 1
+	pos := contentStart
+	for pos < len(html) {
+		loc := divTagRe.FindStringIndex(html[pos:])
+		if loc == nil {
+			return -1
+		}
+		tag := strings.ToLower(html[pos+loc[0] : pos+loc[1]])
+		if strings.HasPrefix(tag, "</div") {
+			depth--
+			if depth == 0 {
+				return pos + loc[0]
+			}
+		} else if !strings.HasSuffix(tag, "/>") {
+			depth++
+		}
+		pos += loc[1]
+	}
+	return -1
 }
 
 func (lf *lyricsFetcher) cleanHTMLLyrics(html string) string {
@@ -553,20 +620,20 @@ func (lf *lyricsFetcher) fetchFromAZLyrics(ctx context.Context, title, artist st
 		startMarker = `<!-- Usage of azlyrics.com content`
 		startIdx = strings.Index(html, startMarker)
 		if startIdx == -1 {
-			return "", fmt.Errorf("could not find lyrics start marker")
+			return "", fmt.Errorf("%w: could not find lyrics start marker", ErrNotFound)
 		}
 	}
 
 	commentEnd := strings.Index(html[startIdx:], "-->")
 	if commentEnd == -1 {
-		return "", fmt.Errorf("could not find comment end")
+		return "", fmt.Errorf("%w: could not find comment end", ErrNotFound)
 	}
 
 	lyricsStart := startIdx + commentEnd + 3
 
 	divEnd := strings.Index(html[lyricsStart:], "</div>")
 	if divEnd == -1 {
-		return "", fmt.Errorf("could not find lyrics end")
+		return "", fmt.Errorf("%w: could not find lyrics end", ErrNotFound)
 	}
 
 	lyricsHTML := html[lyricsStart : lyricsStart+divEnd]

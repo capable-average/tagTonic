@@ -164,3 +164,56 @@ func TestLyricsFetch_ProvidersSuccess(t *testing.T) {
 		})
 	}
 }
+
+func TestScrapeGeniusLyrics_NestedDivsAndHeaderStripped(t *testing.T) {
+	geniusHTML := `<html><body>
+<div data-lyrics-container="true">
+  <div data-exclude-from-selection="true" class="LyricsHeader__Container">
+    <div>Translations</div><div>Italiano</div>
+  </div>
+  [Verse 1]<br>
+  <div>In this nested div</div>
+  Wait then and now<br>
+  [Outro]<br>
+  We'd go out and get forties<br>
+  Then we'd go to some party
+</div>
+</body></html>`
+
+	lf := &lyricsFetcher{
+		client: &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if strings.Contains(r.URL.Host, "api.genius.com") {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       io.NopCloser(strings.NewReader(`{"meta":{"status":200},"response":{"hits":[{"result":{"id":1,"title":"12:51","primary_artist":{"name":"The Strokes"},"url":"https://genius.com/The-strokes-1251-lyrics"}}]}}`)),
+						Header:     make(http.Header),
+					}, nil
+				}
+				if strings.Contains(r.URL.Host, "genius.com") {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       io.NopCloser(strings.NewReader(geniusHTML)),
+						Header:     make(http.Header),
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Body:       io.NopCloser(strings.NewReader("")),
+					Header:     make(http.Header),
+				}, nil
+			}),
+		},
+	}
+
+	got, err := lf.Fetch(context.Background(), "12:51", "The Strokes")
+	if err != nil {
+		t.Fatalf("Fetch failed: %v", err)
+	}
+	if strings.Contains(got, "Translations") || strings.Contains(got, "Italiano") {
+		t.Fatalf("expected header/translations to be stripped, got %q", got)
+	}
+	if !strings.Contains(got, "[Verse 1]") || !strings.Contains(got, "We'd go out and get forties") {
+		t.Fatalf("expected full lyrics across nested divs, got %q", got)
+	}
+}
