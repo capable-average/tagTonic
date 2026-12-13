@@ -20,6 +20,7 @@ type lyricsFetcher struct {
 	client       *http.Client
 	geniusAPIKey string
 
+	lrclibLimiter      *providerLimiter
 	geniusLimiter      *providerLimiter
 	azLimiter          *providerLimiter
 	lyricsOvhLimiter   *providerLimiter
@@ -42,11 +43,17 @@ func NewLyricsFetcherWithOptions(geniusAPIKey string, client *http.Client) Lyric
 	return &lyricsFetcher{
 		client:             client,
 		geniusAPIKey:       geniusAPIKey,
+		lrclibLimiter:      newProviderLimiter(4, 100*time.Millisecond),
 		geniusLimiter:      newProviderLimiter(3, 150*time.Millisecond),
 		azLimiter:          newProviderLimiter(2, 250*time.Millisecond),
 		lyricsOvhLimiter:   newProviderLimiter(4, 100*time.Millisecond),
 		chartLyricsLimiter: newProviderLimiter(2, 200*time.Millisecond),
 	}
+}
+
+type lyricsProvider struct {
+	name string
+	fn   func(context.Context, string, string) (string, error)
 }
 
 func (lf *lyricsFetcher) Fetch(ctx context.Context, title, artist string) (string, error) {
@@ -62,17 +69,21 @@ func (lf *lyricsFetcher) Fetch(ctx context.Context, title, artist string) (strin
 
 	searchVariants := lf.generateSearchVariants(title, artist)
 
-	sources := []func(context.Context, string, string) (string, error){
-		lf.fetchFromGenius,
-		lf.fetchFromAZLyrics,
-		lf.fetchFromLyricsOvh,
-		lf.fetchFromChartLyrics,
+	sources := []lyricsProvider{
+		{"LRCLIB", lf.fetchFromLRCLIB},
+		{"Lyrics.ovh", lf.fetchFromLyricsOvh},
+		{"ChartLyrics", lf.fetchFromChartLyrics},
+		{"AZLyrics", lf.fetchFromAZLyrics},
+	}
+	if lf.geniusAPIKey != "" {
+		sources = append([]lyricsProvider{{"Genius", lf.fetchFromGenius}}, sources...)
 	}
 
 	var operationalErr error
-
-	if len(searchVariants) > 0 {
-		variant := searchVariants[0]
+	for _, variant := range searchVariants {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		lyrics, err := lf.fetchConcurrently(ctx, variant.title, variant.artist, sources)
 		if lyrics != "" {
 			return lyrics, nil
@@ -80,27 +91,8 @@ func (lf *lyricsFetcher) Fetch(ctx context.Context, title, artist string) (strin
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		if err != nil && !errors.Is(err, ErrNotFound) {
+		if err != nil && !errors.Is(err, ErrNotFound) && operationalErr == nil {
 			operationalErr = err
-		}
-	}
-
-	for i := 1; i < len(searchVariants); i++ {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		variant := searchVariants[i]
-		for _, source := range sources {
-			if err := ctx.Err(); err != nil {
-				return "", err
-			}
-			lyrics, err := source(ctx, variant.title, variant.artist)
-			if err == nil && lyrics != "" {
-				return lyrics, nil
-			}
-			if err != nil && !errors.Is(err, ErrNotFound) && operationalErr == nil {
-				operationalErr = err
-			}
 		}
 	}
 
@@ -110,7 +102,7 @@ func (lf *lyricsFetcher) Fetch(ctx context.Context, title, artist string) (strin
 	return "", fmt.Errorf("%w: no lyrics found across providers", ErrNotFound)
 }
 
-func (lf *lyricsFetcher) fetchConcurrently(ctx context.Context, title, artist string, sources []func(context.Context, string, string) (string, error)) (string, error) {
+func (lf *lyricsFetcher) fetchConcurrently(ctx context.Context, title, artist string, sources []lyricsProvider) (string, error) {
 	type result struct {
 		lyrics string
 		err    error
@@ -121,17 +113,14 @@ func (lf *lyricsFetcher) fetchConcurrently(ctx context.Context, title, artist st
 	reqCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	sourceNames := []string{"Genius", "AZLyrics", "Lyrics.ovh", "ChartLyrics"}
-
-	for i, source := range sources {
-		sourceName := sourceNames[i]
-		go func(src func(context.Context, string, string) (string, error), name string) {
-			lyrics, err := src(reqCtx, title, artist)
+	for _, s := range sources {
+		go func(p lyricsProvider) {
+			lyrics, err := p.fn(reqCtx, title, artist)
 			select {
-			case results <- result{lyrics: lyrics, err: err, source: name}:
+			case results <- result{lyrics: lyrics, err: err, source: p.name}:
 			case <-reqCtx.Done():
 			}
-		}(source, sourceName)
+		}(s)
 	}
 
 	var firstOpErr error
@@ -164,30 +153,14 @@ type searchVariant struct {
 }
 
 func (lf *lyricsFetcher) generateSearchVariants(title, artist string) []searchVariant {
-	variants := []searchVariant{}
+	variants := []searchVariant{{title, artist}}
 
-	variants = append(variants, searchVariant{title, artist})
-
-	normalizedTitle := lf.normalizeForSearch(title)
-	normalizedArtist := lf.normalizeForSearch(artist)
-	if normalizedTitle != title || normalizedArtist != artist {
-		variants = append(variants, searchVariant{normalizedTitle, normalizedArtist})
-	}
-
-	cleanTitle := lf.removeFeaturing(title)
-	cleanArtist := lf.getMainArtist(artist)
-	if cleanTitle != title || cleanArtist != artist {
+	cleanTitle := lf.normalizeForSearch(lf.removeFeaturing(title))
+	cleanArtist := lf.normalizeForSearch(lf.getMainArtist(artist))
+	if cleanTitle != "" && cleanArtist != "" &&
+		(cleanTitle != strings.ToLower(strings.TrimSpace(title)) || cleanArtist != strings.ToLower(strings.TrimSpace(artist))) {
 		variants = append(variants, searchVariant{cleanTitle, cleanArtist})
 	}
-
-	if cleanTitle != normalizedTitle || cleanArtist != normalizedArtist {
-		variants = append(variants, searchVariant{
-			lf.normalizeForSearch(cleanTitle),
-			lf.normalizeForSearch(cleanArtist),
-		})
-	}
-
-	variants = append(variants, searchVariant{artist, title})
 
 	return variants
 }
@@ -240,6 +213,87 @@ func (lf *lyricsFetcher) getMainArtist(artist string) string {
 	}
 
 	return strings.TrimSpace(result)
+}
+
+// LRCLIB
+func (lf *lyricsFetcher) fetchFromLRCLIB(ctx context.Context, title, artist string) (string, error) {
+	getURL := fmt.Sprintf("https://lrclib.net/api/get?artist_name=%s&track_name=%s",
+		url.QueryEscape(artist), url.QueryEscape(title))
+
+	resp, err := doWithRetry(ctx, lf.client, lf.lrclibLimiter, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, "GET", getURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "tagtonic/1.0 (https://github.com/capable-average/tagTonic)")
+		return req, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusOK {
+		body, err := readBoundedBody(resp.Body, maxAPIResponseBytes)
+		if err != nil {
+			return "", err
+		}
+		var item struct {
+			PlainLyrics  string `json:"plainLyrics"`
+			Instrumental bool   `json:"instrumental"`
+		}
+		if err := json.Unmarshal(body, &item); err != nil {
+			return "", fmt.Errorf("failed to parse lrclib response: %w", err)
+		}
+		if strings.TrimSpace(item.PlainLyrics) != "" {
+			return strings.TrimSpace(item.PlainLyrics), nil
+		}
+		if item.Instrumental {
+			return "", fmt.Errorf("%w: lrclib marked track instrumental", ErrNotFound)
+		}
+	} else if resp.StatusCode != http.StatusNotFound {
+		return "", checkHTTPStatus(resp, "lrclib")
+	}
+
+	// Fallback to LRCLIB search endpoint when exact /api/get misses.
+	searchURL := fmt.Sprintf("https://lrclib.net/api/search?track_name=%s&artist_name=%s",
+		url.QueryEscape(title), url.QueryEscape(artist))
+
+	sResp, err := doWithRetry(ctx, lf.client, lf.lrclibLimiter, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, "GET", searchURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "tagtonic/1.0 (https://github.com/capable-average/tagTonic)")
+		return req, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	defer sResp.Body.Close()
+
+	if err := checkHTTPStatus(sResp, "lrclib search"); err != nil {
+		return "", err
+	}
+
+	sBody, err := readBoundedBody(sResp.Body, maxAPIResponseBytes)
+	if err != nil {
+		return "", err
+	}
+
+	var items []struct {
+		PlainLyrics  string `json:"plainLyrics"`
+		Instrumental bool   `json:"instrumental"`
+	}
+	if err := json.Unmarshal(sBody, &items); err != nil {
+		return "", fmt.Errorf("failed to parse lrclib search response: %w", err)
+	}
+	for _, it := range items {
+		if strings.TrimSpace(it.PlainLyrics) != "" {
+			return strings.TrimSpace(it.PlainLyrics), nil
+		}
+	}
+	return "", fmt.Errorf("%w: no lyrics on lrclib", ErrNotFound)
 }
 
 // Genius

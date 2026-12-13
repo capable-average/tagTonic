@@ -21,6 +21,7 @@ func TestLyricsFetch_ContextCancellationInVariantLoop(t *testing.T) {
 	var calls atomic.Int32
 
 	lf := &lyricsFetcher{
+		geniusAPIKey: "test-token",
 		client: &http.Client{
 			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				if err := r.Context().Err(); err != nil {
@@ -181,6 +182,7 @@ func TestScrapeGeniusLyrics_NestedDivsAndHeaderStripped(t *testing.T) {
 </body></html>`
 
 	lf := &lyricsFetcher{
+		geniusAPIKey: "test-token",
 		client: &http.Client{
 			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				if strings.Contains(r.URL.Host, "api.genius.com") {
@@ -215,5 +217,62 @@ func TestScrapeGeniusLyrics_NestedDivsAndHeaderStripped(t *testing.T) {
 	}
 	if !strings.Contains(got, "[Verse 1]") || !strings.Contains(got, "We'd go out and get forties") {
 		t.Fatalf("expected full lyrics across nested divs, got %q", got)
+	}
+}
+
+func TestLyricsFetch_LRCLIBAndSkipsGeniusWithoutToken(t *testing.T) {
+	var geniusCalled atomic.Bool
+	lf := &lyricsFetcher{
+		client: &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if strings.Contains(r.URL.Host, "api.genius.com") {
+					geniusCalled.Store(true)
+				}
+				if strings.Contains(r.URL.Host, "lrclib.net") && strings.HasPrefix(r.URL.Path, "/api/get") {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       io.NopCloser(strings.NewReader(`{"plainLyrics":"Clean LRCLIB lyrics","instrumental":false}`)),
+						Header:     make(http.Header),
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Body:       io.NopCloser(strings.NewReader("")),
+					Header:     make(http.Header),
+				}, nil
+			}),
+		},
+	}
+
+	got, err := lf.Fetch(context.Background(), "Song", "Artist")
+	if err != nil || got != "Clean LRCLIB lyrics" {
+		t.Fatalf("expected LRCLIB lyrics, got %q (err=%v)", got, err)
+	}
+	if geniusCalled.Load() {
+		t.Fatalf("expected api.genius.com to be skipped when geniusAPIKey is empty")
+	}
+
+	// Instrumental track on LRCLIB should resolve cleanly to ErrNotFound.
+	lfInstr := &lyricsFetcher{
+		client: &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if strings.Contains(r.URL.Host, "lrclib.net") && strings.HasPrefix(r.URL.Path, "/api/get") {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       io.NopCloser(strings.NewReader(`{"plainLyrics":"","instrumental":true}`)),
+						Header:     make(http.Header),
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Body:       io.NopCloser(strings.NewReader("")),
+					Header:     make(http.Header),
+				}, nil
+			}),
+		},
+	}
+	_, err = lfInstr.Fetch(context.Background(), "Tekka", "Sweet Trip")
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for instrumental track, got %v", err)
 	}
 }
