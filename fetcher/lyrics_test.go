@@ -222,11 +222,15 @@ func TestScrapeGeniusLyrics_NestedDivsAndHeaderStripped(t *testing.T) {
 
 func TestLyricsFetch_LRCLIBAndSkipsGeniusWithoutToken(t *testing.T) {
 	var geniusCalled atomic.Bool
+	var scraperCalled atomic.Bool
 	lf := &lyricsFetcher{
 		client: &http.Client{
 			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				if strings.Contains(r.URL.Host, "api.genius.com") {
 					geniusCalled.Store(true)
+				}
+				if strings.Contains(r.URL.Host, "azlyrics.com") || strings.Contains(r.URL.Host, "chartlyrics.com") {
+					scraperCalled.Store(true)
 				}
 				if strings.Contains(r.URL.Host, "lrclib.net") && strings.HasPrefix(r.URL.Path, "/api/get") {
 					return &http.Response{
@@ -250,6 +254,9 @@ func TestLyricsFetch_LRCLIBAndSkipsGeniusWithoutToken(t *testing.T) {
 	}
 	if geniusCalled.Load() {
 		t.Fatalf("expected api.genius.com to be skipped when geniusAPIKey is empty")
+	}
+	if scraperCalled.Load() {
+		t.Fatalf("expected Tier 2 scrapers/XML to be skipped when Tier 1 (LRCLIB) succeeds")
 	}
 
 	// Instrumental track on LRCLIB should resolve cleanly to ErrNotFound.

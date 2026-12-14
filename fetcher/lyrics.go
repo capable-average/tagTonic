@@ -69,30 +69,37 @@ func (lf *lyricsFetcher) Fetch(ctx context.Context, title, artist string) (strin
 
 	searchVariants := lf.generateSearchVariants(title, artist)
 
-	sources := []lyricsProvider{
+	// Tier 1: fast, no-scraping JSON APIs.
+	tier1 := []lyricsProvider{
 		{"LRCLIB", lf.fetchFromLRCLIB},
 		{"Lyrics.ovh", lf.fetchFromLyricsOvh},
+	}
+
+	// Tier 2: fallback providers (authenticated Genius API + scrapers/XML).
+	tier2 := []lyricsProvider{
 		{"ChartLyrics", lf.fetchFromChartLyrics},
 		{"AZLyrics", lf.fetchFromAZLyrics},
 	}
 	if lf.geniusAPIKey != "" {
-		sources = append([]lyricsProvider{{"Genius", lf.fetchFromGenius}}, sources...)
+		tier2 = append([]lyricsProvider{{"Genius", lf.fetchFromGenius}}, tier2...)
 	}
 
 	var operationalErr error
-	for _, variant := range searchVariants {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		lyrics, err := lf.fetchConcurrently(ctx, variant.title, variant.artist, sources)
-		if lyrics != "" {
-			return lyrics, nil
-		}
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-		if err != nil && !errors.Is(err, ErrNotFound) && operationalErr == nil {
-			operationalErr = err
+	for _, tier := range [][]lyricsProvider{tier1, tier2} {
+		for _, variant := range searchVariants {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			lyrics, err := lf.fetchConcurrently(ctx, variant.title, variant.artist, tier)
+			if lyrics != "" {
+				return lyrics, nil
+			}
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			if err != nil && !errors.Is(err, ErrNotFound) && operationalErr == nil {
+				operationalErr = err
+			}
 		}
 	}
 
