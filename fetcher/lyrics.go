@@ -294,16 +294,38 @@ func (lf *lyricsFetcher) fetchFromLRCLIB(ctx context.Context, title, artist stri
 	}
 
 	var items []struct {
+		TrackName    string `json:"trackName"`
+		ArtistName   string `json:"artistName"`
 		PlainLyrics  string `json:"plainLyrics"`
 		Instrumental bool   `json:"instrumental"`
 	}
 	if err := json.Unmarshal(sBody, &items); err != nil {
 		return "", fmt.Errorf("failed to parse lrclib search response: %w", err)
 	}
+
+	normTitle := lf.normalizeForSearch(title)
+	normArtist := lf.normalizeForSearch(artist)
+	bestScore := 0.0
+	var bestLyrics string
+
 	for _, it := range items {
-		if strings.TrimSpace(it.PlainLyrics) != "" {
-			return strings.TrimSpace(it.PlainLyrics), nil
+		lyrics := strings.TrimSpace(it.PlainLyrics)
+		if lyrics == "" {
+			continue
 		}
+		tScore := lf.calculateSimilarity(normTitle, lf.normalizeForSearch(it.TrackName))
+		aScore := lf.calculateSimilarity(normArtist, lf.normalizeForSearch(it.ArtistName))
+		if tScore < 0.6 || aScore < 0.6 {
+			continue
+		}
+		score := tScore*0.6 + aScore*0.4
+		if score > bestScore {
+			bestScore = score
+			bestLyrics = lyrics
+		}
+	}
+	if bestLyrics != "" {
+		return bestLyrics, nil
 	}
 	return "", fmt.Errorf("%w: no lyrics on lrclib", ErrNotFound)
 }

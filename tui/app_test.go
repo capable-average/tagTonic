@@ -108,3 +108,23 @@ func (s *stubSingleEditor) EditTags(_ string, u mp3.TagUpdates) error {
 }
 func (s *stubSingleEditor) ValidateArtwork([]byte) error                     { return nil }
 func (s *stubSingleEditor) ResizeArtwork(d []byte, _, _ int) ([]byte, error) { return d, nil }
+
+func TestBulkTagEditor_GetUpdatesClearsEnabledEmptyFields(t *testing.T) {
+	bte := NewBulkTagEditor()
+	bte.title = ""
+	bte.enabledFields[FieldTitle] = true
+	bte.artist = "<multiple values>"
+	bte.enabledFields[FieldArtist] = true
+	bte.album = "Keep Album"
+	bte.enabledFields[FieldAlbum] = false
+	bte.year = 0
+	bte.enabledFields[FieldYear] = true
+
+	u := bte.GetUpdates()
+	if !u.ClearTitle || !u.ClearYear {
+		t.Fatalf("expected ClearTitle and ClearYear to be true, got %+v", u)
+	}
+	if u.ClearArtist || u.Artist != "" || u.ClearAlbum || u.Album != "" {
+		t.Fatalf("unexpected updates for <multiple values> or disabled fields: %+v", u)
+	}
+}

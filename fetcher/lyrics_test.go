@@ -283,3 +283,45 @@ func TestLyricsFetch_LRCLIBAndSkipsGeniusWithoutToken(t *testing.T) {
 		t.Fatalf("expected ErrNotFound for instrumental track, got %v", err)
 	}
 }
+
+func TestLyricsFetch_LRCLIBSearchValidatesMatch(t *testing.T) {
+	lf := &lyricsFetcher{
+		client: &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if strings.Contains(r.URL.Host, "lrclib.net") && strings.HasPrefix(r.URL.Path, "/api/search") {
+					body := `[
+						{"trackName":"Different Song","artistName":"Other Artist","plainLyrics":"Wrong lyrics"},
+						{"trackName":"12:51","artistName":"The Strokes","plainLyrics":"Right lyrics"}
+					]`
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       io.NopCloser(strings.NewReader(body)),
+						Header:     make(http.Header),
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Body:       io.NopCloser(strings.NewReader("")),
+					Header:     make(http.Header),
+				}, nil
+			}),
+		},
+	}
+
+	got, err := lf.Fetch(context.Background(), "12:51", "The Strokes")
+	if err != nil || got != "Right lyrics" {
+		t.Fatalf("expected matching LRCLIB search result, got %q (err=%v)", got, err)
+	}
+}
+
+func TestExtractChartLyricsXML_MalformedAndEmpty(t *testing.T) {
+	if _, err := extractChartLyricsXML([]byte(`<GetLyricResult><Lyric>unclosed`)); err == nil || errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected parse error for malformed XML, got %v", err)
+	}
+	if _, err := extractChartLyricsXML([]byte(`<GetLyricResult><Lyric/></GetLyricResult>`)); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for empty <Lyric/>, got %v", err)
+	}
+	if _, err := extractChartLyricsXML([]byte(`<GetLyricResult><Other>x</Other></GetLyricResult>`)); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound when <Lyric> missing, got %v", err)
+	}
+}
