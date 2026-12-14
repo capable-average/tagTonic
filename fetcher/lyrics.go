@@ -1,15 +1,20 @@
 package fetcher
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
+
+	"golang.org/x/net/html"
 )
 
 type LyricsFetcher interface {
@@ -496,150 +501,124 @@ func (lf *lyricsFetcher) scrapeGeniusLyrics(ctx context.Context, geniusURL strin
 		return "", err
 	}
 
-	html := string(body)
+	lyrics, err := extractGeniusLyrics(body)
+	if err != nil {
+		return "", err
+	}
+	if len(strings.TrimSpace(lyrics)) <= 50 {
+		return "", fmt.Errorf("%w: could not extract lyrics from genius page", ErrNotFound)
+	}
+	return lyrics, nil
+}
 
-	containerRe := regexp.MustCompile(`(?i)<div[^>]*data-lyrics-container="true"[^>]*>`)
-	headerRe := regexp.MustCompile(`(?i)<div[^>]*(?:data-exclude-from-selection="true"|class="[^"]*LyricsHeader[^"]*")[^>]*>`)
-
-	if blocks := extractBalancedDivs(html, containerRe); len(blocks) > 0 {
-		var combined strings.Builder
-		for _, block := range blocks {
-			cleanedBlock := stripBalancedDivs(block, headerRe)
-			combined.WriteString(cleanedBlock)
-			combined.WriteByte('\n')
-		}
-		lyrics := lf.cleanHTMLLyrics(combined.String())
-		if len(strings.TrimSpace(lyrics)) > 50 {
-			return lyrics, nil
+func htmlAttr(n *html.Node, key string) string {
+	for _, a := range n.Attr {
+		if strings.EqualFold(a.Key, key) {
+			return a.Val
 		}
 	}
+	return ""
+}
 
-	fallbackPatterns := []string{
-		`(?i)<div[^>]*class="[^"]*lyrics[^"]*"[^>]*>`,
-		`(?i)<div[^>]*id="lyrics-root"[^>]*>`,
+func isGeniusExcludedNode(n *html.Node) bool {
+	if n.Type != html.ElementNode {
+		return false
 	}
-	for _, pat := range fallbackPatterns {
-		if blocks := extractBalancedDivs(html, regexp.MustCompile(pat)); len(blocks) > 0 {
-			lyrics := lf.cleanHTMLLyrics(strings.Join(blocks, "\n"))
-			if len(strings.TrimSpace(lyrics)) > 50 {
-				return lyrics, nil
+	if n.Data == "script" || n.Data == "style" {
+		return true
+	}
+	if htmlAttr(n, "data-exclude-from-selection") == "true" {
+		return true
+	}
+	return strings.Contains(htmlAttr(n, "class"), "LyricsHeader")
+}
+
+func writeNodeText(b *strings.Builder, n *html.Node, skip func(*html.Node) bool) {
+	if skip != nil && skip(n) {
+		return
+	}
+	switch n.Type {
+	case html.TextNode:
+		b.WriteString(n.Data)
+		return
+	case html.ElementNode:
+		if n.Data == "br" {
+			b.WriteByte('\n')
+			return
+		}
+		isBlock := n.Data == "div" || n.Data == "p"
+		if isBlock {
+			b.WriteByte('\n')
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			writeNodeText(b, c, skip)
+		}
+		if isBlock {
+			b.WriteByte('\n')
+		}
+		return
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		writeNodeText(b, c, skip)
+	}
+}
+
+func extractGeniusLyrics(body []byte) (string, error) {
+	doc, err := html.Parse(bytes.NewReader(body))
+	if err != nil {
+		return "", fmt.Errorf("failed to parse genius HTML: %w", err)
+	}
+
+	var containers []*html.Node
+	var fallbacks []*html.Node
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode && n.Data == "div" {
+			if htmlAttr(n, "data-lyrics-container") == "true" {
+				containers = append(containers, n)
+				return
+			}
+			if htmlAttr(n, "id") == "lyrics-root" || strings.Contains(htmlAttr(n, "class"), "lyrics") {
+				fallbacks = append(fallbacks, n)
 			}
 		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+
+	nodes := containers
+	if len(nodes) == 0 {
+		nodes = fallbacks
+	}
+	if len(nodes) == 0 {
+		return "", fmt.Errorf("%w: could not extract lyrics from genius page", ErrNotFound)
 	}
 
-	return "", fmt.Errorf("%w: could not extract lyrics from genius page", ErrNotFound)
+	var raw strings.Builder
+	for _, n := range nodes {
+		writeNodeText(&raw, n, isGeniusExcludedNode)
+		raw.WriteByte('\n')
+	}
+	return cleanLyricsLines(raw.String()), nil
 }
 
-var divTagRe = regexp.MustCompile(`(?i)</?div(?:\s[^>]*)?>`)
+var geniusMetaLineRe = regexp.MustCompile(`^\d+\s*(Contributor|Contributors|Translation|Embed|Share)`)
 
-// extractBalancedDivs returns the inner HTML of every <div> matching openRe,
-// tracking nested <div>...</div> pairs so nested tags do not truncate content.
-func extractBalancedDivs(html string, openRe *regexp.Regexp) []string {
-	var blocks []string
-	searchFrom := 0
-	for searchFrom < len(html) {
-		loc := openRe.FindStringIndex(html[searchFrom:])
-		if loc == nil {
-			break
-		}
-		start := searchFrom + loc[1]
-		end := findMatchingDivEnd(html, start)
-		if end == -1 {
-			break
-		}
-		blocks = append(blocks, html[start:end])
-		searchFrom = end + len("</div>")
-	}
-	return blocks
-}
-
-func stripBalancedDivs(html string, openRe *regexp.Regexp) string {
-	var out strings.Builder
-	pos := 0
-	for pos < len(html) {
-		loc := openRe.FindStringIndex(html[pos:])
-		if loc == nil {
-			out.WriteString(html[pos:])
-			break
-		}
-		out.WriteString(html[pos : pos+loc[0]])
-		end := findMatchingDivEnd(html, pos+loc[1])
-		if end == -1 {
-			out.WriteString(html[pos+loc[0]:])
-			break
-		}
-		pos = end + len("</div>")
-	}
-	return out.String()
-}
-
-func findMatchingDivEnd(html string, contentStart int) int {
-	depth := 1
-	pos := contentStart
-	for pos < len(html) {
-		loc := divTagRe.FindStringIndex(html[pos:])
-		if loc == nil {
-			return -1
-		}
-		tag := strings.ToLower(html[pos+loc[0] : pos+loc[1]])
-		if strings.HasPrefix(tag, "</div") {
-			depth--
-			if depth == 0 {
-				return pos + loc[0]
-			}
-		} else if !strings.HasSuffix(tag, "/>") {
-			depth++
-		}
-		pos += loc[1]
-	}
-	return -1
-}
-
-func (lf *lyricsFetcher) cleanHTMLLyrics(html string) string {
-	html = regexp.MustCompile(`(?i)<br\s*/?\s*>`).ReplaceAllString(html, "\n")
-
-	html = regexp.MustCompile(`(?i)</?(div|p)[^>]*>`).ReplaceAllString(html, "\n")
-
-	html = regexp.MustCompile(`<[^>]*>`).ReplaceAllString(html, "")
-
-	replacements := map[string]string{
-		"&amp;":   "&",
-		"&lt;":    "<",
-		"&gt;":    ">",
-		"&quot;":  "\"",
-		"&#x27;":  "'",
-		"&#39;":   "'",
-		"&nbsp;":  " ",
-		"&#8217;": "'",
-		"&#8220;": "\"",
-		"&#8221;": "\"",
-	}
-
-	for entity, replacement := range replacements {
-		html = strings.ReplaceAll(html, entity, replacement)
-	}
-
-	lines := strings.Split(html, "\n")
+func cleanLyricsLines(raw string) string {
+	lines := strings.Split(raw, "\n")
 	var cleanLines []string
-
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
-
 		if line == "" {
 			continue
 		}
-
-		if regexp.MustCompile(`^\d+\s*(Contributor|Translation|Embed|Share)`).MatchString(line) {
+		if geniusMetaLineRe.MatchString(line) {
 			continue
 		}
-
-		if regexp.MustCompile(`^\d+\s*Contributors?$`).MatchString(line) {
-			continue
-		}
-
 		cleanLines = append(cleanLines, line)
 	}
-
 	return strings.Join(cleanLines, "\n")
 }
 
@@ -672,40 +651,51 @@ func (lf *lyricsFetcher) fetchFromAZLyrics(ctx context.Context, title, artist st
 		return "", err
 	}
 
-	html := string(body)
-
-	startMarker := `<!-- Usage of azlyrics.com content by any third-party lyrics provider is prohibited by our licensing agreement. Sorry about that. -->`
-
-	startIdx := strings.Index(html, startMarker)
-	if startIdx == -1 {
-		startMarker = `<!-- Usage of azlyrics.com content`
-		startIdx = strings.Index(html, startMarker)
-		if startIdx == -1 {
-			return "", fmt.Errorf("%w: could not find lyrics start marker", ErrNotFound)
-		}
+	lyrics, err := extractAZLyrics(body)
+	if err != nil {
+		return "", err
 	}
-
-	commentEnd := strings.Index(html[startIdx:], "-->")
-	if commentEnd == -1 {
-		return "", fmt.Errorf("%w: could not find comment end", ErrNotFound)
-	}
-
-	lyricsStart := startIdx + commentEnd + 3
-
-	divEnd := strings.Index(html[lyricsStart:], "</div>")
-	if divEnd == -1 {
-		return "", fmt.Errorf("%w: could not find lyrics end", ErrNotFound)
-	}
-
-	lyricsHTML := html[lyricsStart : lyricsStart+divEnd]
-
-	lyrics := lf.cleanHTMLLyrics(lyricsHTML)
 
 	if len(strings.TrimSpace(lyrics)) < 20 {
 		return "", fmt.Errorf("%w: lyrics too short, probably not found", ErrNotFound)
 	}
 
 	return lyrics, nil
+}
+
+func extractAZLyrics(body []byte) (string, error) {
+	doc, err := html.Parse(bytes.NewReader(body))
+	if err != nil {
+		return "", fmt.Errorf("failed to parse azlyrics HTML: %w", err)
+	}
+
+	var markerNode *html.Node
+	var findComment func(*html.Node)
+	findComment = func(n *html.Node) {
+		if markerNode != nil {
+			return
+		}
+		if n.Type == html.CommentNode && strings.Contains(n.Data, "Usage of azlyrics.com content") {
+			markerNode = n
+			return
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			findComment(c)
+		}
+	}
+	findComment(doc)
+
+	if markerNode == nil {
+		return "", fmt.Errorf("%w: could not find lyrics start marker", ErrNotFound)
+	}
+
+	var raw strings.Builder
+	for sib := markerNode.NextSibling; sib != nil; sib = sib.NextSibling {
+		writeNodeText(&raw, sib, func(n *html.Node) bool {
+			return n.Type == html.ElementNode && (n.Data == "script" || n.Data == "style")
+		})
+	}
+	return cleanLyricsLines(raw.String()), nil
 }
 
 func (lf *lyricsFetcher) createAZLyricsSlug(s string) string {
@@ -795,30 +785,38 @@ func (lf *lyricsFetcher) fetchFromChartLyrics(ctx context.Context, title, artist
 		return "", err
 	}
 
-	xml := string(data)
-
-	xmlLower := strings.ToLower(xml)
-	start := strings.Index(xmlLower, "<lyric>")
-	end := strings.Index(xmlLower, "</lyric>")
-	if start == -1 || end == -1 || end <= start+7 {
-		return "", fmt.Errorf("%w: no lyrics tag", ErrNotFound)
+	lyric, err := extractChartLyricsXML(data)
+	if err != nil {
+		return "", err
 	}
-
-	lyric := xml[start+7 : end]
-	lyric = strings.TrimSpace(lyric)
-	if lyric == "" {
-		return "", fmt.Errorf("%w: empty lyric", ErrNotFound)
-	}
-
-	replacer := strings.NewReplacer(
-		"&quot;", "\"",
-		"&amp;", "&",
-		"&apos;", "'",
-		"&lt;", "<",
-		"&gt;", ">",
-	)
-	lyric = replacer.Replace(lyric)
-	lyric = regexp.MustCompile(`([.!?])\s+([A-Z])`).ReplaceAllString(lyric, "$1\n$2")
+	lyric = chartLyricsSentenceBreakRe.ReplaceAllString(lyric, "$1\n$2")
 
 	return lyric, nil
+}
+
+var chartLyricsSentenceBreakRe = regexp.MustCompile(`([.!?])\s+([A-Z])`)
+
+func extractChartLyricsXML(data []byte) (string, error) {
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", fmt.Errorf("failed to parse chartlyrics XML: %w", err)
+		}
+		if se, ok := tok.(xml.StartElement); ok && strings.EqualFold(se.Name.Local, "lyric") {
+			var lyric string
+			if err := dec.DecodeElement(&lyric, &se); err != nil {
+				return "", fmt.Errorf("failed to decode chartlyrics lyric element: %w", err)
+			}
+			lyric = strings.TrimSpace(lyric)
+			if lyric == "" {
+				return "", fmt.Errorf("%w: empty lyric", ErrNotFound)
+			}
+			return lyric, nil
+		}
+	}
+	return "", fmt.Errorf("%w: no lyrics tag", ErrNotFound)
 }
