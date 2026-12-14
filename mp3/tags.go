@@ -110,7 +110,7 @@ func updateOrClearTextFrame(tag *id3v2.Tag, commonDesc, value string, clear bool
 }
 
 func (te *tagEditor) ReadTags(filePath string) (*MP3Tags, error) {
-	tag, err := id3v2.Open(filePath, id3v2.Options{Parse: true})
+	tag, err := openTagWithFallback(filePath, false)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open file: %w", err)
 	}
@@ -193,7 +193,7 @@ func (te *tagEditor) EditTags(filePath string, updates TagUpdates) error {
 		}
 	}
 
-	tag, err := id3v2.Open(filePath, id3v2.Options{Parse: true})
+	tag, err := openTagWithFallback(filePath, true)
 	if err != nil {
 		return fmt.Errorf("failed to open file: %w", err)
 	}

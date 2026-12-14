@@ -22,6 +22,7 @@ type Options struct {
 	Force        bool
 	ClearLyrics  bool
 	ClearArtwork bool
+	Repair       bool
 }
 
 // Result describes the per-field outcomes and any errors for an enriched file.
@@ -71,17 +72,19 @@ func (r Result) CombinedError() error {
 
 // Service coordinates reading tags, fetching missing metadata, and writing updates.
 type Service struct {
-	editor  mp3.TagEditor
-	lyrics  fetcher.LyricsFetcher
-	artwork fetcher.ArtworkFetcher
+	editor   mp3.TagEditor
+	lyrics   fetcher.LyricsFetcher
+	artwork  fetcher.ArtworkFetcher
+	repairer func(context.Context, string) error
 }
 
 // NewService creates a metadata enrichment Service with injected dependencies.
 func NewService(editor mp3.TagEditor, lyrics fetcher.LyricsFetcher, artwork fetcher.ArtworkFetcher) *Service {
 	return &Service{
-		editor:  editor,
-		lyrics:  lyrics,
-		artwork: artwork,
+		editor:   editor,
+		lyrics:   lyrics,
+		artwork:  artwork,
+		repairer: mp3.RepairMP3,
 	}
 }
 
@@ -102,7 +105,16 @@ func (s *Service) EnrichFile(ctx context.Context, filePath string, opts Options)
 		return result
 	}
 
+	repaired := false
 	tags, err := s.editor.ReadTags(filePath)
+	if err != nil && opts.Repair && ctx.Err() == nil && s.repairer != nil {
+		if rErr := s.repairer(ctx, filePath); rErr == nil {
+			repaired = true
+			tags, err = s.editor.ReadTags(filePath)
+		} else {
+			err = fmt.Errorf("%w (repair failed: %v)", err, rErr)
+		}
+	}
 	if err != nil {
 		result.ReadErr = err
 		return result
@@ -199,7 +211,16 @@ func (s *Service) EnrichFile(ctx context.Context, filePath string, opts Options)
 			return result
 		}
 
-		if err := s.editor.EditTags(filePath, updates); err != nil {
+		err := s.editor.EditTags(filePath, updates)
+		if err != nil && opts.Repair && !repaired && ctx.Err() == nil && s.repairer != nil && strings.Contains(err.Error(), "failed to open file:") {
+			if rErr := s.repairer(ctx, filePath); rErr == nil {
+				repaired = true
+				err = s.editor.EditTags(filePath, updates)
+			} else {
+				err = fmt.Errorf("%w (repair failed: %v)", err, rErr)
+			}
+		}
+		if err != nil {
 			result.WriteErr = err
 			if result.LyricsOutcome == fetcher.OutcomeUpdated {
 				result.LyricsOutcome = fetcher.OutcomeWriteFailed

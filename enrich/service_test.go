@@ -171,3 +171,71 @@ func TestEnrichFile_PrefersAlbumArtistForArtwork(t *testing.T) {
 		t.Fatalf("expected AlbumArtist 'Main Album Artist', got %q", gotArtworkArtist)
 	}
 }
+
+func TestEnrichFile_RepairRetriesReadAndWrite(t *testing.T) {
+	// Case 1: ReadTags fails until repaired.
+	repaired := false
+	ed := &repairableEditor{
+		failReadUntilRepaired: true,
+		repaired:              &repaired,
+		tags:                  &mp3.MP3Tags{Title: "Song", Artist: "Artist"},
+	}
+	svc := NewService(
+		ed,
+		fakeLyrics{fn: func(context.Context, string, string) (string, error) { return "words", nil }},
+		fakeArtwork{fn: func(context.Context, string, string, string) ([]byte, error) { return nil, nil }},
+	)
+	repairCalls := 0
+	svc.repairer = func(context.Context, string) error {
+		repairCalls++
+		repaired = true
+		return nil
+	}
+
+	res := svc.EnrichFile(context.Background(), "bad.mp3", Options{Lyrics: true, Repair: true})
+	if repairCalls != 1 || res.LyricsOutcome != fetcher.OutcomeUpdated || res.HasOperationalError() {
+		t.Fatalf("expected 1 repair call and OutcomeUpdated, got repairCalls=%d res=%+v", repairCalls, res)
+	}
+
+	// Case 2: EditTags fails with non-file-open error ("invalid artwork") -> must NOT invoke repairer.
+	repairCalls = 0
+	ed2 := &fakeEditor{
+		tags:    &mp3.MP3Tags{Title: "Song", Artist: "Artist"},
+		editErr: errors.New("invalid artwork: too large"),
+	}
+	svc2 := NewService(
+		ed2,
+		fakeLyrics{fn: func(context.Context, string, string) (string, error) { return "words", nil }},
+		fakeArtwork{fn: func(context.Context, string, string, string) ([]byte, error) { return nil, nil }},
+	)
+	svc2.repairer = func(context.Context, string) error {
+		repairCalls++
+		return nil
+	}
+	res2 := svc2.EnrichFile(context.Background(), "song.mp3", Options{Lyrics: true, Repair: true})
+	if repairCalls != 0 || res2.LyricsOutcome != fetcher.OutcomeWriteFailed {
+		t.Fatalf("expected no repair on artwork validation error, got repairCalls=%d outcome=%v", repairCalls, res2.LyricsOutcome)
+	}
+}
+
+type repairableEditor struct {
+	failReadUntilRepaired bool
+	repaired              *bool
+	tags                  *mp3.MP3Tags
+	edited                []mp3.TagUpdates
+}
+
+func (r *repairableEditor) ReadTags(string) (*mp3.MP3Tags, error) {
+	if r.failReadUntilRepaired && !*r.repaired {
+		return nil, errors.New("corrupt header")
+	}
+	return r.tags, nil
+}
+
+func (r *repairableEditor) EditTags(_ string, u mp3.TagUpdates) error {
+	r.edited = append(r.edited, u)
+	return nil
+}
+
+func (r *repairableEditor) ValidateArtwork([]byte) error                     { return nil }
+func (r *repairableEditor) ResizeArtwork(d []byte, _, _ int) ([]byte, error) { return d, nil }

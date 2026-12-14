@@ -75,8 +75,8 @@ tagtonic show song.mp3 --json
 |---------|--------|-----------|
 | `tui` | Launch the interactive UI | – |
 | `edit` | Manually set/clear tags | `--title` `--artist` `--album` `--genre` `--year` `--lyrics` `--artwork` `--clear-lyrics` `--clear-artwork` |
-| `fetch` | Auto-fetch from APIs | `--lyrics` `--artwork` `--force` `--clear-lyrics` `--clear-artwork` |
-| `batch` | Process multiple files | `--dir` `--recursive` `--pattern` `--lyrics` `--artwork` `--force` `--workers` `--no-progress` |
+| `fetch` | Auto-fetch from APIs | `--lyrics` `--artwork` `--force` `--clear-lyrics` `--clear-artwork` `--repair` |
+| `batch` | Process multiple files | `--dir` `--recursive` `--pattern` `--lyrics` `--artwork` `--force` `--workers` `--no-progress` `--repair` |
 | `show` | Display current metadata | `--json` `--artwork` |
 
 Press `?` inside the TUI for all keyboard shortcuts, or run `tagtonic <cmd> --help` for CLI flags.
@@ -106,6 +106,9 @@ Optional YAML config at `~/.config/tagtonic/config.yaml` (see [config.example.ya
 - `show_file_size` – Show file sizes in TUI browser (default `true`)
 - `max_artwork_size` – Max width/height in px when resizing new artwork (default `500`)
 - `enable_image_resize` – Resize new artwork before embedding (default `true`)
+
+### Optional `ffmpeg` Dependency (`--repair`)
+- Pass `--repair` to `fetch` or `batch` to losslessly remux MP3s with malformed headers before tagging. Requires `ffmpeg` in `PATH`.
 
 ---
 

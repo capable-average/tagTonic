@@ -23,6 +23,7 @@ var (
 	force             bool
 	clearLyricsFetch  bool
 	clearArtworkFetch bool
+	fetchRepair       bool
 )
 
 var fetchCmd = &cobra.Command{
@@ -40,6 +41,11 @@ Examples:
 
 		if err := utils.ValidateMP3File(filePath); err != nil {
 			logrus.Fatal(err)
+		}
+		if fetchRepair {
+			if err := mp3.CheckFFmpeg(); err != nil {
+				logrus.Fatal(err)
+			}
 		}
 
 		cfg, err := config.LoadConfigFrom(cfgFile)
@@ -71,6 +77,7 @@ Examples:
 			Force:        force,
 			ClearLyrics:  clearLyricsFetch,
 			ClearArtwork: clearArtworkFetch,
+			Repair:       fetchRepair,
 		})
 
 		if res.ReadErr != nil {
@@ -127,4 +134,5 @@ func init() {
 	fetchCmd.Flags().BoolVar(&force, "force", false, "Force overwrite existing content")
 	fetchCmd.Flags().BoolVar(&clearLyricsFetch, "clear-lyrics", false, "Remove existing lyrics (no fetch)")
 	fetchCmd.Flags().BoolVar(&clearArtworkFetch, "clear-artwork", false, "Remove existing artwork (no fetch)")
+	fetchCmd.Flags().BoolVar(&fetchRepair, "repair", false, "Repair malformed MP3 headers losslessly with ffmpeg before tagging")
 }

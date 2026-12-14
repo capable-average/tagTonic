@@ -27,6 +27,7 @@ var (
 	batchForce      bool
 	batchWorkers    int
 	batchNoProgress bool
+	batchRepair     bool
 )
 
 // BatchOptions configures a CLI batch enrichment run without reading global flags.
@@ -36,6 +37,7 @@ type BatchOptions struct {
 	Artwork    bool
 	Force      bool
 	NoProgress bool
+	Repair     bool
 }
 
 var batchCmd = &cobra.Command{
@@ -64,6 +66,11 @@ Examples:
 
 		if _, err := os.Stat(batchDir); os.IsNotExist(err) {
 			logrus.Fatalf("Directory does not exist: %s", batchDir)
+		}
+		if batchRepair {
+			if err := mp3.CheckFFmpeg(); err != nil {
+				logrus.Fatal(err)
+			}
 		}
 
 		files, err := findMP3Files(batchDir, batchPattern, batchRecursive)
@@ -101,6 +108,7 @@ Examples:
 			Artwork:    batchArtwork,
 			Force:      batchForce,
 			NoProgress: batchNoProgress,
+			Repair:     batchRepair,
 		}
 
 		stats := processBatchConcurrently(ctx, files, opts, bar)
@@ -129,6 +137,7 @@ func init() {
 	batchCmd.Flags().BoolVar(&batchForce, "force", false, "Force overwrite existing lyrics or artwork")
 	batchCmd.Flags().IntVar(&batchWorkers, "workers", 5, "Number of concurrent workers (1-20)")
 	batchCmd.Flags().BoolVar(&batchNoProgress, "no-progress", false, "Disable progress bar and show detailed logs")
+	batchCmd.Flags().BoolVar(&batchRepair, "repair", false, "Repair malformed MP3 headers losslessly with ffmpeg before tagging")
 
 	batchCmd.MarkFlagRequired("dir")
 }
@@ -221,6 +230,7 @@ func runBatchPool(ctx context.Context, files []string, numWorkers int, opts Batc
 		Lyrics:  opts.Lyrics,
 		Artwork: opts.Artwork,
 		Force:   opts.Force,
+		Repair:  opts.Repair,
 	}
 
 	var wg sync.WaitGroup
