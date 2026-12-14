@@ -410,6 +410,32 @@ func TestEditTags_ClearsTextAndYearFields(t *testing.T) {
 	}
 }
 
+func TestReadTags_ReadsSortFrames(t *testing.T) {
+	mp3Path := createTestMP3(t, 0644, []byte("AUDIO-SORT"), func(tag *id3v2.Tag) {
+		tag.AddTextFrame("TSOT", id3v2.EncodingUTF8, "Song, The")
+		tag.AddTextFrame("TSOP", id3v2.EncodingUTF8, "Doe, Jane")
+		tag.AddTextFrame("TSO2", id3v2.EncodingUTF8, "Smith, Elliott")
+		tag.AddTextFrame("TSOA", id3v2.EncodingUTF8, "Moon, New")
+	})
+
+	tags, err := NewTagEditor().ReadTags(mp3Path)
+	if err != nil {
+		t.Fatalf("ReadTags: %v", err)
+	}
+	if tags.TitleSort != "Song, The" {
+		t.Fatalf("TitleSort = %q, want %q", tags.TitleSort, "Song, The")
+	}
+	if tags.ArtistSort != "Doe, Jane" {
+		t.Fatalf("ArtistSort = %q, want %q", tags.ArtistSort, "Doe, Jane")
+	}
+	if tags.AlbumArtistSort != "Smith, Elliott" {
+		t.Fatalf("AlbumArtistSort = %q, want %q", tags.AlbumArtistSort, "Smith, Elliott")
+	}
+	if tags.AlbumSort != "Moon, New" {
+		t.Fatalf("AlbumSort = %q, want %q", tags.AlbumSort, "Moon, New")
+	}
+}
+
 func BenchmarkResizeArtwork(b *testing.B) {
 	img := image.NewRGBA(image.Rect(0, 0, 1200, 1200))
 	var buf bytes.Buffer

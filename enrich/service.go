@@ -10,7 +10,6 @@ import (
 
 	"github.com/capable-average/tagTonic/fetcher"
 	"github.com/capable-average/tagTonic/mp3"
-	"github.com/capable-average/tagTonic/utils"
 
 	"github.com/sirupsen/logrus"
 )
@@ -125,12 +124,15 @@ func (s *Service) EnrichFile(ctx context.Context, filePath string, opts Options)
 		ClearArtwork: opts.ClearArtwork,
 	}
 
-	sourceTitle := tags.Title
-	if strings.TrimSpace(sourceTitle) == "" {
-		sourceTitle = utils.DeriveTitleFromFilename(filePath)
-		logrus.Debugf("Derived title from filename (%s): %s", filepath.Base(filePath), sourceTitle)
+	meta := ResolveMetadata(filePath, tags)
+	if meta.Title.Source == "filename" && meta.Title.Value != "" {
+		logrus.Debugf("Derived title from filename (%s): %s", filepath.Base(filePath), meta.Title.Value)
+	} else if meta.Title.Source != "" && meta.Title.Source != "TIT2" {
+		logrus.Debugf("Resolved title for %s via %s: %s", filepath.Base(filePath), meta.Title.Source, meta.Title.Value)
 	}
-	sourceArtist := tags.Artist
+	if meta.Artist.Source != "" && meta.Artist.Source != "TPE1" {
+		logrus.Debugf("Resolved artist for %s via %s: %s", filepath.Base(filePath), meta.Artist.Source, meta.Artist.Value)
+	}
 
 	var fetchWg sync.WaitGroup
 	var lyricsText string
@@ -154,19 +156,15 @@ func (s *Service) EnrichFile(ctx context.Context, filePath string, opts Options)
 		fetchWg.Add(1)
 		go func() {
 			defer fetchWg.Done()
-			lyricsText, lyricsErr = s.lyrics.Fetch(ctx, sourceTitle, sourceArtist)
+			lyricsText, lyricsErr = s.fetchLyricsWithCandidates(ctx, meta.Title, meta.Artist)
 		}()
 	}
 
 	if needArtwork {
-		artworkArtist := sourceArtist
-		if strings.TrimSpace(tags.AlbumArtist) != "" {
-			artworkArtist = tags.AlbumArtist
-		}
 		fetchWg.Add(1)
 		go func() {
 			defer fetchWg.Done()
-			artworkData, artworkErr = s.artwork.Fetch(ctx, sourceTitle, artworkArtist, tags.Album)
+			artworkData, artworkErr = s.fetchArtworkWithCandidates(ctx, meta.Title, meta.AlbumArtist, meta.Album)
 		}()
 	}
 
@@ -233,4 +231,48 @@ func (s *Service) EnrichFile(ctx context.Context, filePath string, opts Options)
 	}
 
 	return result
+}
+
+func (s *Service) fetchLyricsWithCandidates(ctx context.Context, title, artist ResolvedField) (string, error) {
+	if len(title.Candidates) == 0 || len(artist.Candidates) == 0 {
+		return s.lyrics.Fetch(ctx, title.Value, artist.Value)
+	}
+
+	var lastText string
+	var lastErr error
+	for _, t := range title.Candidates {
+		for _, a := range artist.Candidates {
+			text, err := s.lyrics.Fetch(ctx, t, a)
+			if err == nil && text != "" {
+				return text, nil
+			}
+			lastText, lastErr = text, err
+			if !errors.Is(err, fetcher.ErrNotFound) && !(err == nil && text == "") {
+				return "", err
+			}
+		}
+	}
+	return lastText, lastErr
+}
+
+func (s *Service) fetchArtworkWithCandidates(ctx context.Context, title, albumArtist, album ResolvedField) ([]byte, error) {
+	if len(albumArtist.Candidates) == 0 || len(album.Candidates) == 0 {
+		return s.artwork.Fetch(ctx, title.Value, albumArtist.Value, album.Value)
+	}
+
+	var lastData []byte
+	var lastErr error
+	for _, a := range albumArtist.Candidates {
+		for _, alb := range album.Candidates {
+			data, err := s.artwork.Fetch(ctx, title.Value, a, alb)
+			if err == nil && len(data) > 0 {
+				return data, nil
+			}
+			lastData, lastErr = data, err
+			if !errors.Is(err, fetcher.ErrNotFound) && !(err == nil && len(data) == 0) {
+				return nil, err
+			}
+		}
+	}
+	return lastData, lastErr
 }

@@ -40,14 +40,18 @@ type TagUpdates struct {
 }
 
 type MP3Tags struct {
-	Title       string
-	Artist      string
-	AlbumArtist string
-	Album       string
-	Genre       string
-	Year        int
-	Lyrics      string
-	Artwork     []byte
+	Title           string
+	Artist          string
+	AlbumArtist     string
+	Album           string
+	Genre           string
+	Year            int
+	Lyrics          string
+	Artwork         []byte
+	TitleSort       string `json:"-"`
+	ArtistSort      string `json:"-"`
+	AlbumArtistSort string `json:"-"`
+	AlbumSort       string `json:"-"`
 }
 
 type TagEditor interface {
@@ -129,12 +133,16 @@ func (te *tagEditor) ReadTags(filePath string) (*MP3Tags, error) {
 	}
 
 	tags := &MP3Tags{
-		Title:       tag.Title(),
-		Artist:      tag.Artist(),
-		AlbumArtist: tag.GetTextFrame(albumArtistID).Text,
-		Album:       tag.Album(),
-		Genre:       tag.Genre(),
-		Year:        year,
+		Title:           tag.Title(),
+		Artist:          tag.Artist(),
+		AlbumArtist:     tag.GetTextFrame(albumArtistID).Text,
+		Album:           tag.Album(),
+		Genre:           tag.Genre(),
+		Year:            year,
+		TitleSort:       tag.GetTextFrame("TSOT").Text,
+		ArtistSort:      tag.GetTextFrame("TSOP").Text,
+		AlbumArtistSort: tag.GetTextFrame("TSO2").Text,
+		AlbumSort:       tag.GetTextFrame("TSOA").Text,
 	}
 
 	if lyricsFrames := tag.GetFrames(lyricsFrameID(tag)); len(lyricsFrames) > 0 {
