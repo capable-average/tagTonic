@@ -30,6 +30,11 @@ type TagUpdates struct {
 	Year         int
 	Lyrics       string
 	Artwork      []byte
+	ClearTitle   bool
+	ClearArtist  bool
+	ClearAlbum   bool
+	ClearGenre   bool
+	ClearYear    bool
 	ClearLyrics  bool
 	ClearArtwork bool
 }
@@ -88,6 +93,20 @@ func lyricsFrameID(tag *id3v2.Tag) string {
 
 func isDefaultLyricsFrame(lf id3v2.UnsynchronisedLyricsFrame) bool {
 	return lf.Language == "" || lf.Language == "eng" || lf.Language == "XXX"
+}
+
+func updateOrClearTextFrame(tag *id3v2.Tag, commonDesc, value string, clear bool) {
+	id := tag.CommonID(commonDesc)
+	if id == "" {
+		return
+	}
+	if clear {
+		tag.DeleteFrames(id)
+		return
+	}
+	if value != "" {
+		tag.AddTextFrame(id, tag.DefaultEncoding(), value)
+	}
 }
 
 func (te *tagEditor) ReadTags(filePath string) (*MP3Tags, error) {
@@ -185,22 +204,16 @@ func (te *tagEditor) EditTags(filePath string, updates TagUpdates) error {
 		}
 	}()
 
-	// Update basic tags
-	if updates.Title != "" {
-		tag.SetTitle(updates.Title)
-	}
-	if updates.Artist != "" {
-		tag.SetArtist(updates.Artist)
-	}
-	if updates.Album != "" {
-		tag.SetAlbum(updates.Album)
-	}
-	if updates.Genre != "" {
-		tag.SetGenre(updates.Genre)
-	}
+	// Update or clear basic text tags
+	updateOrClearTextFrame(tag, "Title", updates.Title, updates.ClearTitle)
+	updateOrClearTextFrame(tag, "Artist", updates.Artist, updates.ClearArtist)
+	updateOrClearTextFrame(tag, "Album/Movie/Show title", updates.Album, updates.ClearAlbum)
+	updateOrClearTextFrame(tag, "Content type", updates.Genre, updates.ClearGenre)
+	yearStr := ""
 	if updates.Year != 0 {
-		tag.SetYear(strconv.Itoa(updates.Year))
+		yearStr = strconv.Itoa(updates.Year)
 	}
+	updateOrClearTextFrame(tag, "Year", yearStr, updates.ClearYear)
 
 	if updates.ClearLyrics || updates.Lyrics != "" {
 		lID := lyricsFrameID(tag)

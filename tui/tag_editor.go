@@ -232,6 +232,14 @@ func (te *TagEditor) SaveTags(filePath string) error {
 		Year:   te.currentTags.Year,
 		Lyrics: te.currentTags.Lyrics,
 	}
+	if te.originalTags != nil {
+		updates.ClearTitle = te.currentTags.Title == "" && te.originalTags.Title != ""
+		updates.ClearArtist = te.currentTags.Artist == "" && te.originalTags.Artist != ""
+		updates.ClearAlbum = te.currentTags.Album == "" && te.originalTags.Album != ""
+		updates.ClearGenre = te.currentTags.Genre == "" && te.originalTags.Genre != ""
+		updates.ClearYear = te.currentTags.Year == 0 && te.originalTags.Year != 0
+		updates.ClearLyrics = te.currentTags.Lyrics == "" && te.originalTags.Lyrics != ""
+	}
 	if te.originalTags == nil || !bytes.Equal(te.currentTags.Artwork, te.originalTags.Artwork) {
 		if len(te.currentTags.Artwork) == 0 && te.originalTags != nil && len(te.originalTags.Artwork) > 0 {
 			updates.ClearArtwork = true

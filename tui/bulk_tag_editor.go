@@ -218,20 +218,40 @@ func (bte *BulkTagEditor) GetUpdates() mp3.TagUpdates {
 	updates := mp3.TagUpdates{}
 
 	// Only include fields that are enabled AND have been changed (not "<multiple values>")
-	if bte.enabledFields[FieldTitle] && bte.title != "" && bte.title != "<multiple values>" {
-		updates.Title = bte.title
+	if bte.enabledFields[FieldTitle] && bte.title != "<multiple values>" {
+		if bte.title == "" {
+			updates.ClearTitle = true
+		} else {
+			updates.Title = bte.title
+		}
 	}
-	if bte.enabledFields[FieldArtist] && bte.artist != "" && bte.artist != "<multiple values>" {
-		updates.Artist = bte.artist
+	if bte.enabledFields[FieldArtist] && bte.artist != "<multiple values>" {
+		if bte.artist == "" {
+			updates.ClearArtist = true
+		} else {
+			updates.Artist = bte.artist
+		}
 	}
-	if bte.enabledFields[FieldAlbum] && bte.album != "" && bte.album != "<multiple values>" {
-		updates.Album = bte.album
+	if bte.enabledFields[FieldAlbum] && bte.album != "<multiple values>" {
+		if bte.album == "" {
+			updates.ClearAlbum = true
+		} else {
+			updates.Album = bte.album
+		}
 	}
-	if bte.enabledFields[FieldYear] && bte.year != 0 {
-		updates.Year = bte.year
+	if bte.enabledFields[FieldYear] {
+		if bte.year == 0 {
+			updates.ClearYear = true
+		} else {
+			updates.Year = bte.year
+		}
 	}
-	if bte.enabledFields[FieldGenre] && bte.genre != "" && bte.genre != "<multiple values>" {
-		updates.Genre = bte.genre
+	if bte.enabledFields[FieldGenre] && bte.genre != "<multiple values>" {
+		if bte.genre == "" {
+			updates.ClearGenre = true
+		} else {
+			updates.Genre = bte.genre
+		}
 	}
 
 	return updates
