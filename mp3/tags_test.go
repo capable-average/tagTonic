@@ -378,6 +378,38 @@ func TestEditTags_RepeatedUpdatesMalformedAndUnwritableDir(t *testing.T) {
 	}
 }
 
+func TestEditTags_ClearsTextAndYearFields(t *testing.T) {
+	audio := []byte("AUDIO-PAYLOAD-CLEAR")
+	mp3Path := createTestMP3(t, 0644, audio, func(tag *id3v2.Tag) {
+		tag.SetTitle("Title")
+		tag.SetArtist("Artist")
+		tag.SetAlbum("Album")
+		tag.SetGenre("Rock")
+		tag.SetYear("2020")
+	})
+
+	editor := NewTagEditor()
+	err := editor.EditTags(mp3Path, TagUpdates{
+		ClearTitle: true,
+		ClearAlbum: true,
+		ClearYear:  true,
+	})
+	if err != nil {
+		t.Fatalf("EditTags clear failed: %v", err)
+	}
+
+	got, err := editor.ReadTags(mp3Path)
+	if err != nil {
+		t.Fatalf("ReadTags: %v", err)
+	}
+	if got.Title != "" || got.Album != "" || got.Year != 0 {
+		t.Fatalf("expected Title, Album, Year cleared, got %+v", got)
+	}
+	if got.Artist != "Artist" || got.Genre != "Rock" {
+		t.Fatalf("expected Artist and Genre preserved, got %+v", got)
+	}
+}
+
 func BenchmarkResizeArtwork(b *testing.B) {
 	img := image.NewRGBA(image.Rect(0, 0, 1200, 1200))
 	var buf bytes.Buffer

@@ -61,3 +61,50 @@ func TestTagEditor_UndoRedoAndValidation(t *testing.T) {
 		t.Fatalf("expected validation error for non-numeric year")
 	}
 }
+
+func TestTagEditor_SaveTagsClearsFields(t *testing.T) {
+	stub := &stubSingleEditor{}
+	te := &TagEditor{
+		validationErrs: make(map[string]string),
+		tagEditor:      stub,
+	}
+	te.LoadTags(&mp3.MP3Tags{
+		Title:  "Old Title",
+		Artist: "Keep Artist",
+		Year:   2022,
+		Lyrics: "Old Lyrics",
+	})
+
+	te.StartEditing(FieldTitle)
+	te.UpdateEditBuffer("")
+	te.StopEditing()
+
+	te.StartEditing(FieldYear)
+	te.UpdateEditBuffer("")
+	te.StopEditing()
+
+	te.UpdateLyrics("")
+
+	if err := te.SaveTags("song.mp3"); err != nil {
+		t.Fatalf("SaveTags: %v", err)
+	}
+	if len(stub.saved) != 1 {
+		t.Fatalf("expected 1 EditTags call, got %d", len(stub.saved))
+	}
+	u := stub.saved[0]
+	if !u.ClearTitle || !u.ClearYear || !u.ClearLyrics || u.ClearArtist {
+		t.Fatalf("unexpected clear flags: %+v", u)
+	}
+}
+
+type stubSingleEditor struct {
+	saved []mp3.TagUpdates
+}
+
+func (s *stubSingleEditor) ReadTags(string) (*mp3.MP3Tags, error) { return &mp3.MP3Tags{}, nil }
+func (s *stubSingleEditor) EditTags(_ string, u mp3.TagUpdates) error {
+	s.saved = append(s.saved, u)
+	return nil
+}
+func (s *stubSingleEditor) ValidateArtwork([]byte) error                     { return nil }
+func (s *stubSingleEditor) ResizeArtwork(d []byte, _, _ int) ([]byte, error) { return d, nil }
