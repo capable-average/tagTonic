@@ -117,7 +117,9 @@ func isValidFrameID(b []byte) bool {
 }
 
 var v22ToV24TextID = map[string]string{
+	"TT1": "TIT1",
 	"TT2": "TIT2",
+	"TT3": "TIT3",
 	"TP1": "TPE1",
 	"TP2": "TPE2",
 	"TP3": "TPE3",
@@ -130,6 +132,19 @@ var v22ToV24TextID = map[string]string{
 	"TCM": "TCOM",
 	"TPB": "TPUB",
 	"TCR": "TCOP",
+	"TEN": "TENC",
+	"TBP": "TBPM",
+	"TKE": "TKEY",
+	"TLA": "TLAN",
+	"TLE": "TLEN",
+	"TMT": "TMED",
+	"TOA": "TOPE",
+	"TOF": "TOFN",
+	"TOL": "TOLY",
+	"TOR": "TDOR",
+	"TOT": "TOAL",
+	"TXT": "TEXT",
+	"TCP": "TCMP",
 	"TSO": "TSOT",
 	"TSA": "TSOA",
 	"TSP": "TSOP",
@@ -249,8 +264,10 @@ func decodeID3Text(enc byte, raw []byte) string {
 		return decodeUTF16(raw, order)
 	case 2: // UTF-16BE without BOM
 		return decodeUTF16(raw, binary.BigEndian)
-	default: // UTF-8
+	case 3: // UTF-8
 		return string(bytes.TrimRight(raw, "\x00"))
+	default:
+		return ""
 	}
 }
 

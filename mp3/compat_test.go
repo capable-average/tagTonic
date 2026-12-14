@@ -2,9 +2,14 @@ package mp3
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
+
+	"github.com/bogem/id3v2"
 )
 
 func buildV22Frame(id string, body []byte) []byte {
@@ -110,5 +115,125 @@ func TestFallbackEdit_RefusesWhenAudioBoundaryInvalid(t *testing.T) {
 	after, _ := os.ReadFile(mp3Path)
 	if !bytes.Equal(after, orig) {
 		t.Fatalf("file was modified despite failing audio boundary check")
+	}
+}
+
+func TestID3v22_PreservesExtendedFramesAndRejectsInvalidEncoding(t *testing.T) {
+	var payload bytes.Buffer
+	payload.Write(buildV22Frame("TT2", append([]byte{0x20}, []byte("Garbled")...)))
+	payload.Write(buildV22Frame("TEN", append([]byte{0}, []byte("LAME 3.100")...)))
+	payload.Write(buildV22Frame("TBP", append([]byte{0}, []byte("128")...)))
+
+	mpegAudio := []byte{0xFF, 0xFB, 0x90, 0x00, 0x01, 0x02, 0x03, 0x04}
+	var fileBuf bytes.Buffer
+	fileBuf.Write(buildID3Header(2, payload.Len()))
+	fileBuf.Write(payload.Bytes())
+	fileBuf.Write(mpegAudio)
+
+	mp3Path := filepath.Join(t.TempDir(), "v22ext.mp3")
+	if err := os.WriteFile(mp3Path, fileBuf.Bytes(), 0644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	ed := NewTagEditor()
+	if err := ed.EditTags(mp3Path, TagUpdates{Lyrics: "Clean lyrics"}); err != nil {
+		t.Fatalf("EditTags: %v", err)
+	}
+
+	tag, err := id3v2.Open(mp3Path, id3v2.Options{Parse: true})
+	if err != nil {
+		t.Fatalf("id3v2.Open: %v", err)
+	}
+	defer tag.Close()
+
+	if tag.Title() != "" {
+		t.Fatalf("expected invalid encoding frame to be ignored, got Title=%q", tag.Title())
+	}
+	if got := tag.GetTextFrame("TENC").Text; got != "LAME 3.100" {
+		t.Fatalf("expected TENC preserved as 'LAME 3.100', got %q", got)
+	}
+	if got := tag.GetTextFrame("TBPM").Text; got != "128" {
+		t.Fatalf("expected TBPM preserved as '128', got %q", got)
+	}
+}
+
+func TestRepairMP3_MapsAttachedPicFallbackAndLeadingDashPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake ffmpeg test is POSIX-only")
+	}
+
+	binDir := t.TempDir()
+	argsLog := filepath.Join(t.TempDir(), "ffmpeg-args.txt")
+
+	// Prepare a valid minimal ID3v2.3 file that the fake ffmpeg copies as output.
+	validTag := id3v2.NewEmptyTag()
+	validTag.SetVersion(3)
+	validTag.SetTitle("Repaired")
+	var validBuf bytes.Buffer
+	if _, err := validTag.WriteTo(&validBuf); err != nil {
+		t.Fatalf("write tag: %v", err)
+	}
+	validBuf.Write([]byte{0xFF, 0xFB, 0x90, 0x00})
+	validFixture := filepath.Join(t.TempDir(), "valid.mp3")
+	if err := os.WriteFile(validFixture, validBuf.Bytes(), 0644); err != nil {
+		t.Fatalf("write valid fixture: %v", err)
+	}
+
+	// Fake ffmpeg logs invocations, fails when -map 0:v? is present (to test audio-only fallback),
+	// and succeeds on the fallback call by copying validFixture to the output path.
+	script := "#!/bin/sh\n" +
+		"printf '%s\\n' \"$*\" >> \"" + argsLog + "\"\n" +
+		"out=\"\"\n" +
+		"for a in \"$@\"; do out=\"$a\"; done\n" +
+		"case \"$*\" in\n" +
+		"  *\"0:v?\"*) echo \"corrupt pic\" >&2; exit 1 ;;\n" +
+		"esac\n" +
+		"cp \"" + validFixture + "\" \"$out\"\n"
+	ffmpegPath := filepath.Join(binDir, "ffmpeg")
+	if err := os.WriteFile(ffmpegPath, []byte(script), 0755); err != nil {
+		t.Fatalf("write fake ffmpeg: %v", err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	workDir := t.TempDir()
+	target := filepath.Join(workDir, "-leading-dash.mp3")
+	if err := os.WriteFile(target, []byte("corrupt"), 0640); err != nil {
+		t.Fatalf("write target: %v", err)
+	}
+
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	if err := os.Chdir(workDir); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+	defer func() { _ = os.Chdir(origWD) }()
+
+	if err := RepairMP3(context.Background(), "-leading-dash.mp3"); err != nil {
+		t.Fatalf("RepairMP3: %v", err)
+	}
+
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatalf("stat repaired: %v", err)
+	}
+	if info.Mode().Perm() != 0640 {
+		t.Fatalf("expected mode 0640 preserved, got %v", info.Mode().Perm())
+	}
+
+	loggedBytes, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatalf("read args log: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(loggedBytes)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 ffmpeg calls (0:v? attempt + 0:a fallback), got %d:\n%s", len(lines), string(loggedBytes))
+	}
+	if !strings.Contains(lines[0], "-map 0:v? -c copy") || !strings.Contains(lines[0], target) {
+		t.Fatalf("unexpected first ffmpeg call: %s", lines[0])
+	}
+	if strings.Contains(lines[1], "0:v?") || !strings.Contains(lines[1], "-c:a copy") {
+		t.Fatalf("unexpected fallback ffmpeg call: %s", lines[1])
 	}
 }

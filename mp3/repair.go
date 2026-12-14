@@ -36,12 +36,17 @@ func RepairMP3(ctx context.Context, filePath string) error {
 		}
 	}
 
-	origInfo, err := os.Stat(targetPath)
+	absTarget, err := filepath.Abs(targetPath)
 	if err != nil {
 		return err
 	}
 
-	dir := filepath.Dir(targetPath)
+	origInfo, err := os.Stat(absTarget)
+	if err != nil {
+		return err
+	}
+
+	dir := filepath.Dir(absTarget)
 	tmpFile, err := os.CreateTemp(dir, ".tagtonic-repair-*.mp3")
 	if err != nil {
 		return err
@@ -56,26 +61,14 @@ func RepairMP3(ctx context.Context, filePath string) error {
 		}
 	}()
 
-	cmd := exec.CommandContext(
-		ctx,
-		"ffmpeg",
-		"-v", "error",
-		"-y",
-		"-i", targetPath,
-		"-map", "0:a",
-		"-c:a", "copy",
-		"-map_metadata", "0",
-		"-id3v2_version", "3",
-		tmpPath,
-	)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		msg := bytes.TrimSpace(stderr.Bytes())
-		if len(msg) > 0 {
-			return fmt.Errorf("ffmpeg repair failed: %w (%s)", err, string(msg))
-		}
-		return fmt.Errorf("ffmpeg repair failed: %w", err)
+	// Preserve audio and any valid attached picture stream (0:v?) losslessly;
+	// fall back to audio-only copy if a corrupted picture stream fails remuxing.
+	err = runFFmpegRepair(ctx, absTarget, tmpPath, true)
+	if err != nil && ctx.Err() == nil {
+		err = runFFmpegRepair(ctx, absTarget, tmpPath, false)
+	}
+	if err != nil {
+		return err
 	}
 
 	tmpInfo, err := os.Stat(tmpPath)
@@ -93,9 +86,40 @@ func RepairMP3(ctx context.Context, filePath string) error {
 	if err := os.Chmod(tmpPath, origInfo.Mode()); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, targetPath); err != nil {
+	if err := os.Rename(tmpPath, absTarget); err != nil {
 		return err
 	}
 	cleanup = false
+	return nil
+}
+
+func runFFmpegRepair(ctx context.Context, srcPath, dstPath string, includeAttachedPic bool) error {
+	args := []string{
+		"-v", "error",
+		"-y",
+		"-i", srcPath,
+		"-map", "0:a",
+	}
+	if includeAttachedPic {
+		args = append(args, "-map", "0:v?", "-c", "copy")
+	} else {
+		args = append(args, "-c:a", "copy")
+	}
+	args = append(args,
+		"-map_metadata", "0",
+		"-id3v2_version", "3",
+		dstPath,
+	)
+
+	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := bytes.TrimSpace(stderr.Bytes())
+		if len(msg) > 0 {
+			return fmt.Errorf("ffmpeg repair failed: %w (%s)", err, string(msg))
+		}
+		return fmt.Errorf("ffmpeg repair failed: %w", err)
+	}
 	return nil
 }
