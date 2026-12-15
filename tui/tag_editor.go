@@ -3,21 +3,21 @@ package tui
 import (
 	"bytes"
 	"fmt"
-	"github.com/capable-average/tagTonic/mp3"
+	"github.com/capable-average/tagTonic/tags"
 	"strconv"
 )
 
 type TagEditor struct {
-	currentTags    *mp3.MP3Tags
-	originalTags   *mp3.MP3Tags
+	currentTags    *tags.Tags
+	originalTags   *tags.Tags
 	editingField   int
 	editBuffer     string
 	isEditing      bool
 	isDirty        bool
-	undoStack      []*mp3.MP3Tags
-	redoStack      []*mp3.MP3Tags
+	undoStack      []*tags.Tags
+	redoStack      []*tags.Tags
 	validationErrs map[string]string
-	tagEditor      mp3.TagEditor
+	tagEditor      tags.Editor
 }
 
 type TagField struct {
@@ -40,22 +40,22 @@ const (
 func NewTagEditor() *TagEditor {
 	return &TagEditor{
 		validationErrs: make(map[string]string),
-		tagEditor:      mp3.NewTagEditor(),
-		undoStack:      make([]*mp3.MP3Tags, 0),
-		redoStack:      make([]*mp3.MP3Tags, 0),
+		tagEditor:      newAudioEditor(0, true),
+		undoStack:      make([]*tags.Tags, 0),
+		redoStack:      make([]*tags.Tags, 0),
 	}
 }
 
-func (te *TagEditor) LoadTags(tags *mp3.MP3Tags) {
-	te.currentTags = tags
-	te.originalTags = &mp3.MP3Tags{
-		Title:   tags.Title,
-		Artist:  tags.Artist,
-		Album:   tags.Album,
-		Genre:   tags.Genre,
-		Year:    tags.Year,
-		Lyrics:  tags.Lyrics,
-		Artwork: tags.Artwork,
+func (te *TagEditor) LoadTags(loaded *tags.Tags) {
+	te.currentTags = loaded
+	te.originalTags = &tags.Tags{
+		Title:   loaded.Title,
+		Artist:  loaded.Artist,
+		Album:   loaded.Album,
+		Genre:   loaded.Genre,
+		Year:    loaded.Year,
+		Lyrics:  loaded.Lyrics,
+		Artwork: loaded.Artwork,
 	}
 	te.isDirty = false
 	te.validationErrs = make(map[string]string)
@@ -224,7 +224,7 @@ func (te *TagEditor) SaveTags(filePath string) error {
 		return fmt.Errorf("cannot save with validation errors")
 	}
 
-	updates := mp3.TagUpdates{
+	updates := tags.TagUpdates{
 		Title:  te.currentTags.Title,
 		Artist: te.currentTags.Artist,
 		Album:  te.currentTags.Album,
@@ -328,29 +328,29 @@ func (te *TagEditor) createUndoSnapshot() {
 
 	te.undoStack = append(te.undoStack, te.copyTags(te.currentTags))
 
-	te.redoStack = make([]*mp3.MP3Tags, 0)
+	te.redoStack = make([]*tags.Tags, 0)
 }
 
 func (te *TagEditor) clearUndoRedo() {
-	te.undoStack = make([]*mp3.MP3Tags, 0)
-	te.redoStack = make([]*mp3.MP3Tags, 0)
+	te.undoStack = make([]*tags.Tags, 0)
+	te.redoStack = make([]*tags.Tags, 0)
 }
 
-func (te *TagEditor) copyTags(tags *mp3.MP3Tags) *mp3.MP3Tags {
-	if tags == nil {
+func (te *TagEditor) copyTags(src *tags.Tags) *tags.Tags {
+	if src == nil {
 		return nil
 	}
 
-	artwork := make([]byte, len(tags.Artwork))
-	copy(artwork, tags.Artwork)
+	artwork := make([]byte, len(src.Artwork))
+	copy(artwork, src.Artwork)
 
-	return &mp3.MP3Tags{
-		Title:   tags.Title,
-		Artist:  tags.Artist,
-		Album:   tags.Album,
-		Genre:   tags.Genre,
-		Year:    tags.Year,
-		Lyrics:  tags.Lyrics,
+	return &tags.Tags{
+		Title:   src.Title,
+		Artist:  src.Artist,
+		Album:   src.Album,
+		Genre:   src.Genre,
+		Year:    src.Year,
+		Lyrics:  src.Lyrics,
 		Artwork: artwork,
 	}
 }

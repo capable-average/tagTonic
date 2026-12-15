@@ -4,7 +4,6 @@ import (
 	"context"
 	"github.com/capable-average/tagTonic/enrich"
 	"github.com/capable-average/tagTonic/fetcher"
-	"github.com/capable-average/tagTonic/mp3"
 	"github.com/capable-average/tagTonic/utils"
 	"strings"
 
@@ -105,7 +104,7 @@ func (a *App) initBatchService() {
 	}
 
 	httpClient := fetcher.NewSharedHTTPClient()
-	te := mp3.NewTagEditorWithOptions(maxArtworkSize, enableResize)
+	te := newAudioEditor(maxArtworkSize, enableResize)
 	lf := fetcher.NewLyricsFetcherWithOptions(geniusKey, httpClient)
 	af := fetcher.NewCachedArtworkFetcher(a.batchCtx, fetcher.NewArtworkFetcherWithClient(httpClient), 0)
 	a.batchService = enrich.NewService(te, lf, af)
@@ -205,7 +204,7 @@ func (a *App) applyBulkTagsToFile(filePath string) tea.Cmd {
 	batchID := a.batchID
 	updates := a.bulkTagEditor.GetUpdates()
 	return func() tea.Msg {
-		te := mp3.NewTagEditor()
+		te := newAudioEditor(0, true)
 
 		err := te.EditTags(filePath, updates)
 		if err != nil {

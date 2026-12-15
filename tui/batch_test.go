@@ -7,22 +7,20 @@ import (
 
 	"github.com/capable-average/tagTonic/enrich"
 	"github.com/capable-average/tagTonic/fetcher"
-	"github.com/capable-average/tagTonic/mp3"
+	"github.com/capable-average/tagTonic/tags"
 )
 
 type mockEditor struct {
-	tags    *mp3.MP3Tags
+	tags    *tags.Tags
 	editErr error
-	edited  []mp3.TagUpdates
+	edited  []tags.TagUpdates
 }
 
-func (m *mockEditor) ReadTags(string) (*mp3.MP3Tags, error) { return m.tags, nil }
-func (m *mockEditor) EditTags(_ string, u mp3.TagUpdates) error {
+func (m *mockEditor) ReadTags(string) (*tags.Tags, error) { return m.tags, nil }
+func (m *mockEditor) EditTags(_ string, u tags.TagUpdates) error {
 	m.edited = append(m.edited, u)
 	return m.editErr
 }
-func (m *mockEditor) ValidateArtwork([]byte) error                     { return nil }
-func (m *mockEditor) ResizeArtwork(d []byte, _, _ int) ([]byte, error) { return d, nil }
 
 type mockLyrics struct {
 	lyrics string
@@ -39,7 +37,7 @@ type mockArtwork struct {
 func (m mockArtwork) Fetch(_ context.Context, _, _, _ string) ([]byte, error) { return m.data, m.err }
 
 func TestRunBatchFile_PartialSuccessAndUnavailable(t *testing.T) {
-	ed := &mockEditor{tags: &mp3.MP3Tags{Title: "Song", Artist: "Artist"}}
+	ed := &mockEditor{tags: &tags.Tags{Title: "Song", Artist: "Artist"}}
 	svc := enrich.NewService(ed, mockLyrics{lyrics: "hello"}, mockArtwork{err: errors.New("502 bad gateway")})
 	msg := runBatchFile(context.Background(), "song.mp3", svc, enrich.Options{Lyrics: true, Artwork: true})
 	if msg.Success {
@@ -52,14 +50,14 @@ func TestRunBatchFile_PartialSuccessAndUnavailable(t *testing.T) {
 		t.Fatalf("expected partial lyrics update to be written")
 	}
 
-	ed2 := &mockEditor{tags: &mp3.MP3Tags{Title: "Song", Artist: "Artist"}}
+	ed2 := &mockEditor{tags: &tags.Tags{Title: "Song", Artist: "Artist"}}
 	svc2 := enrich.NewService(ed2, mockLyrics{err: fetcher.ErrNotFound}, mockArtwork{err: fetcher.ErrNotFound})
 	msg2 := runBatchFile(context.Background(), "song.mp3", svc2, enrich.Options{Lyrics: true, Artwork: true})
 	if !msg2.Unavailable || msg2.Success || msg2.Error != nil {
 		t.Fatalf("expected Unavailable=true, Success=false, Error=nil; got %+v", msg2)
 	}
 
-	ed3 := &mockEditor{tags: &mp3.MP3Tags{Title: "Song", Artist: "Artist", Lyrics: "existing", Artwork: []byte{1, 2}}}
+	ed3 := &mockEditor{tags: &tags.Tags{Title: "Song", Artist: "Artist", Lyrics: "existing", Artwork: []byte{1, 2}}}
 	svc3 := enrich.NewService(ed3, mockLyrics{lyrics: "new"}, mockArtwork{data: []byte{3}})
 	msg3 := runBatchFile(context.Background(), "song.mp3", svc3, enrich.Options{Lyrics: true, Artwork: true})
 	if !msg3.Skipped || msg3.Success || msg3.Unavailable || msg3.Error != nil {
@@ -71,7 +69,7 @@ func TestAppUpdate_IgnoresStaleAsyncMessages(t *testing.T) {
 	app := NewApp(".")
 	app.currentFile = &FileEntry{Path: "/music/b.mp3", Name: "b.mp3"}
 	app.loadRequestID = 2
-	app.tagEditor.LoadTags(&mp3.MP3Tags{Title: "Current B", Lyrics: "keep B"})
+	app.tagEditor.LoadTags(&tags.Tags{Title: "Current B", Lyrics: "keep B"})
 
 	// Stale lyrics fetch from file A must not overwrite file B's tags.
 	app.Update(LyricsFetchedMsg{
@@ -86,7 +84,7 @@ func TestAppUpdate_IgnoresStaleAsyncMessages(t *testing.T) {
 	app.Update(FileLoadedMsg{
 		RequestID: 1,
 		FilePath:  "/music/b.mp3",
-		Tags:      &mp3.MP3Tags{Title: "Stale B"},
+		Tags:      &tags.Tags{Title: "Stale B"},
 	})
 	if app.tagEditor.GetFields()[0].Value != "Current B" {
 		t.Fatalf("stale FileLoadedMsg overwrote current tags: got %q", app.tagEditor.GetFields()[0].Value)

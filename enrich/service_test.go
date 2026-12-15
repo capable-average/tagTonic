@@ -6,30 +6,27 @@ import (
 	"testing"
 
 	"github.com/capable-average/tagTonic/fetcher"
-	"github.com/capable-average/tagTonic/mp3"
+	"github.com/capable-average/tagTonic/tags"
 )
 
 type fakeEditor struct {
-	tags    *mp3.MP3Tags
+	tags    *tags.Tags
 	readErr error
 	editErr error
-	edited  []mp3.TagUpdates
+	edited  []tags.TagUpdates
 }
 
-func (f *fakeEditor) ReadTags(string) (*mp3.MP3Tags, error) {
+func (f *fakeEditor) ReadTags(string) (*tags.Tags, error) {
 	if f.readErr != nil {
 		return nil, f.readErr
 	}
 	return f.tags, nil
 }
 
-func (f *fakeEditor) EditTags(_ string, u mp3.TagUpdates) error {
+func (f *fakeEditor) EditTags(_ string, u tags.TagUpdates) error {
 	f.edited = append(f.edited, u)
 	return f.editErr
 }
-
-func (f *fakeEditor) ValidateArtwork([]byte) error                     { return nil }
-func (f *fakeEditor) ResizeArtwork(d []byte, _, _ int) ([]byte, error) { return d, nil }
 
 type fakeLyrics struct {
 	fn func(ctx context.Context, title, artist string) (string, error)
@@ -49,7 +46,7 @@ func (f fakeArtwork) Fetch(ctx context.Context, title, artist, album string) ([]
 
 func TestEnrichFile_SkipExistingAndForce(t *testing.T) {
 	ed := &fakeEditor{
-		tags: &mp3.MP3Tags{
+		tags: &tags.Tags{
 			Title:   "Track",
 			Artist:  "Artist",
 			Lyrics:  "existing lyrics",
@@ -89,7 +86,7 @@ func TestEnrichFile_SkipExistingAndForce(t *testing.T) {
 
 func TestEnrichFile_PartialSuccessAndDerivesTitle(t *testing.T) {
 	ed := &fakeEditor{
-		tags: &mp3.MP3Tags{Artist: "Daft Punk", Album: "Discovery"},
+		tags: &tags.Tags{Artist: "Daft Punk", Album: "Discovery"},
 	}
 	var gotTitle string
 	svc := NewService(
@@ -122,7 +119,7 @@ func TestEnrichFile_ContextCancellationPreventsWrite(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	ed := &fakeEditor{
-		tags: &mp3.MP3Tags{Title: "Song", Artist: "Artist"},
+		tags: &tags.Tags{Title: "Song", Artist: "Artist"},
 	}
 	svc := NewService(
 		ed,
@@ -146,7 +143,7 @@ func TestEnrichFile_ContextCancellationPreventsWrite(t *testing.T) {
 
 func TestEnrichFile_PrefersAlbumArtistForArtwork(t *testing.T) {
 	ed := &fakeEditor{
-		tags: &mp3.MP3Tags{
+		tags: &tags.Tags{
 			Title:       "Song",
 			Artist:      "Track Artist feat. Guest",
 			AlbumArtist: "Main Album Artist",
@@ -178,7 +175,7 @@ func TestEnrichFile_RepairRetriesReadAndWrite(t *testing.T) {
 	ed := &repairableEditor{
 		failReadUntilRepaired: true,
 		repaired:              &repaired,
-		tags:                  &mp3.MP3Tags{Title: "Song", Artist: "Artist"},
+		tags:                  &tags.Tags{Title: "Song", Artist: "Artist"},
 	}
 	svc := NewService(
 		ed,
@@ -200,7 +197,7 @@ func TestEnrichFile_RepairRetriesReadAndWrite(t *testing.T) {
 	// Case 2: EditTags fails with non-file-open error ("invalid artwork") -> must NOT invoke repairer.
 	repairCalls = 0
 	ed2 := &fakeEditor{
-		tags:    &mp3.MP3Tags{Title: "Song", Artist: "Artist"},
+		tags:    &tags.Tags{Title: "Song", Artist: "Artist"},
 		editErr: errors.New("invalid artwork: too large"),
 	}
 	svc2 := NewService(
@@ -221,21 +218,18 @@ func TestEnrichFile_RepairRetriesReadAndWrite(t *testing.T) {
 type repairableEditor struct {
 	failReadUntilRepaired bool
 	repaired              *bool
-	tags                  *mp3.MP3Tags
-	edited                []mp3.TagUpdates
+	tags                  *tags.Tags
+	edited                []tags.TagUpdates
 }
 
-func (r *repairableEditor) ReadTags(string) (*mp3.MP3Tags, error) {
+func (r *repairableEditor) ReadTags(string) (*tags.Tags, error) {
 	if r.failReadUntilRepaired && !*r.repaired {
 		return nil, errors.New("corrupt header")
 	}
 	return r.tags, nil
 }
 
-func (r *repairableEditor) EditTags(_ string, u mp3.TagUpdates) error {
+func (r *repairableEditor) EditTags(_ string, u tags.TagUpdates) error {
 	r.edited = append(r.edited, u)
 	return nil
 }
-
-func (r *repairableEditor) ValidateArtwork([]byte) error                     { return nil }
-func (r *repairableEditor) ResizeArtwork(d []byte, _, _ int) ([]byte, error) { return d, nil }

@@ -4,7 +4,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/capable-average/tagTonic/mp3"
+	"github.com/capable-average/tagTonic/tags"
 	"github.com/capable-average/tagTonic/utils"
 
 	"github.com/sirupsen/logrus"
@@ -39,9 +39,9 @@ Examples:
 			logrus.Fatal(err)
 		}
 
-		editor := mp3.NewTagEditor()
+		editor := newAudioEditor(0, true)
 
-		updates := mp3.TagUpdates{Title: title, Artist: artist, Album: album, Genre: genre, Year: year, ClearLyrics: clearLyrics, ClearArtwork: clearArtwork}
+		updates := tags.TagUpdates{Title: title, Artist: artist, Album: album, Genre: genre, Year: year, ClearLyrics: clearLyrics, ClearArtwork: clearArtwork}
 
 		if lyrics != "" {
 			lyricsContent, err := os.ReadFile(lyrics)

@@ -2,7 +2,7 @@ package tui
 
 import (
 	"fmt"
-	"github.com/capable-average/tagTonic/mp3"
+	"github.com/capable-average/tagTonic/tags"
 	"strconv"
 )
 
@@ -214,8 +214,8 @@ func (bte *BulkTagEditor) HasEnabledFields() bool {
 	return false
 }
 
-func (bte *BulkTagEditor) GetUpdates() mp3.TagUpdates {
-	updates := mp3.TagUpdates{}
+func (bte *BulkTagEditor) GetUpdates() tags.TagUpdates {
+	updates := tags.TagUpdates{}
 
 	// Only include fields that are enabled AND have been changed (not "<multiple values>")
 	if bte.enabledFields[FieldTitle] && bte.title != "<multiple values>" {

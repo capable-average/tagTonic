@@ -3,7 +3,7 @@ package tui
 import (
 	"testing"
 
-	"github.com/capable-average/tagTonic/mp3"
+	"github.com/capable-average/tagTonic/tags"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -25,7 +25,7 @@ func TestAppModeTransitions(t *testing.T) {
 
 	// 'e' in TagEditMode opens FieldEditMode, Esc cancels.
 	app.currentMode = TagEditMode
-	app.tagEditor.LoadTags(&mp3.MP3Tags{Title: "Song", Artist: "Artist"})
+	app.tagEditor.LoadTags(&tags.Tags{Title: "Song", Artist: "Artist"})
 	app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
 	if app.currentMode != FieldEditMode {
 		t.Fatalf("expected FieldEditMode after 'e', got %v", app.currentMode)
@@ -38,7 +38,7 @@ func TestAppModeTransitions(t *testing.T) {
 
 func TestTagEditor_UndoRedoAndValidation(t *testing.T) {
 	te := NewTagEditor()
-	te.LoadTags(&mp3.MP3Tags{Title: "Original", Artist: "Artist", Year: 2020})
+	te.LoadTags(&tags.Tags{Title: "Original", Artist: "Artist", Year: 2020})
 
 	te.StartEditing(FieldTitle)
 	te.UpdateEditBuffer("Updated")
@@ -68,7 +68,7 @@ func TestTagEditor_SaveTagsClearsFields(t *testing.T) {
 		validationErrs: make(map[string]string),
 		tagEditor:      stub,
 	}
-	te.LoadTags(&mp3.MP3Tags{
+	te.LoadTags(&tags.Tags{
 		Title:  "Old Title",
 		Artist: "Keep Artist",
 		Year:   2022,
@@ -98,16 +98,14 @@ func TestTagEditor_SaveTagsClearsFields(t *testing.T) {
 }
 
 type stubSingleEditor struct {
-	saved []mp3.TagUpdates
+	saved []tags.TagUpdates
 }
 
-func (s *stubSingleEditor) ReadTags(string) (*mp3.MP3Tags, error) { return &mp3.MP3Tags{}, nil }
-func (s *stubSingleEditor) EditTags(_ string, u mp3.TagUpdates) error {
+func (s *stubSingleEditor) ReadTags(string) (*tags.Tags, error) { return &tags.Tags{}, nil }
+func (s *stubSingleEditor) EditTags(_ string, u tags.TagUpdates) error {
 	s.saved = append(s.saved, u)
 	return nil
 }
-func (s *stubSingleEditor) ValidateArtwork([]byte) error                     { return nil }
-func (s *stubSingleEditor) ResizeArtwork(d []byte, _, _ int) ([]byte, error) { return d, nil }
 
 func TestBulkTagEditor_GetUpdatesClearsEnabledEmptyFields(t *testing.T) {
 	bte := NewBulkTagEditor()

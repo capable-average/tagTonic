@@ -12,33 +12,30 @@ import (
 
 	"github.com/capable-average/tagTonic/enrich"
 	"github.com/capable-average/tagTonic/fetcher"
-	"github.com/capable-average/tagTonic/mp3"
+	"github.com/capable-average/tagTonic/tags"
 )
 
 type stubTagEditor struct {
 	mu      sync.Mutex
-	tags    *mp3.MP3Tags
+	tags    *tags.Tags
 	readErr error
 	editErr error
-	edited  []mp3.TagUpdates
+	edited  []tags.TagUpdates
 }
 
-func (s *stubTagEditor) ReadTags(filePath string) (*mp3.MP3Tags, error) {
+func (s *stubTagEditor) ReadTags(filePath string) (*tags.Tags, error) {
 	if s.readErr != nil {
 		return nil, s.readErr
 	}
 	return s.tags, nil
 }
 
-func (s *stubTagEditor) EditTags(filePath string, updates mp3.TagUpdates) error {
+func (s *stubTagEditor) EditTags(filePath string, updates tags.TagUpdates) error {
 	s.mu.Lock()
 	s.edited = append(s.edited, updates)
 	s.mu.Unlock()
 	return s.editErr
 }
-
-func (s *stubTagEditor) ValidateArtwork(data []byte) error                   { return nil }
-func (s *stubTagEditor) ResizeArtwork(data []byte, w, h int) ([]byte, error) { return data, nil }
 
 type stubLyricsFetcher struct {
 	lyrics string
@@ -60,7 +57,7 @@ func (s stubArtworkFetcher) Fetch(_ context.Context, title, artist, album string
 
 func TestBatchEnrichService_PartialSuccessAndOutcomes(t *testing.T) {
 	editor := &stubTagEditor{
-		tags: &mp3.MP3Tags{Title: "Track", Artist: "Artist", Album: "Album"},
+		tags: &tags.Tags{Title: "Track", Artist: "Artist", Album: "Album"},
 	}
 	svc := enrich.NewService(
 		editor,
@@ -86,7 +83,7 @@ func TestBatchEnrichService_PartialSuccessAndOutcomes(t *testing.T) {
 
 func TestBatchEnrichService_UnavailableIsNotOperationalError(t *testing.T) {
 	editor := &stubTagEditor{
-		tags: &mp3.MP3Tags{Title: "Obscure", Artist: "Unknown", Album: "None"},
+		tags: &tags.Tags{Title: "Obscure", Artist: "Unknown", Album: "None"},
 	}
 	svc := enrich.NewService(
 		editor,
@@ -131,7 +128,7 @@ func TestRunBatchPool_MultiTrackAlbumCoalescesAndCountsAccurately(t *testing.T) 
 	})
 	cachedArt := fetcher.NewCachedArtworkFetcher(context.Background(), baseArt, 1024*1024)
 	ed := &stubTagEditor{
-		tags: &mp3.MP3Tags{Title: "Track", Artist: "Artist", Album: "Shared Album"},
+		tags: &tags.Tags{Title: "Track", Artist: "Artist", Album: "Shared Album"},
 	}
 	svc := enrich.NewService(ed, stubLyricsFetcher{}, cachedArt)
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/capable-average/tagTonic/fetcher"
 	"github.com/capable-average/tagTonic/mp3"
+	"github.com/capable-average/tagTonic/tags"
 
 	"github.com/sirupsen/logrus"
 )
@@ -71,14 +72,14 @@ func (r Result) CombinedError() error {
 
 // Service coordinates reading tags, fetching missing metadata, and writing updates.
 type Service struct {
-	editor   mp3.TagEditor
+	editor   tags.Editor
 	lyrics   fetcher.LyricsFetcher
 	artwork  fetcher.ArtworkFetcher
 	repairer func(context.Context, string) error
 }
 
 // NewService creates a metadata enrichment Service with injected dependencies.
-func NewService(editor mp3.TagEditor, lyrics fetcher.LyricsFetcher, artwork fetcher.ArtworkFetcher) *Service {
+func NewService(editor tags.Editor, lyrics fetcher.LyricsFetcher, artwork fetcher.ArtworkFetcher) *Service {
 	return &Service{
 		editor:   editor,
 		lyrics:   lyrics,
@@ -105,11 +106,11 @@ func (s *Service) EnrichFile(ctx context.Context, filePath string, opts Options)
 	}
 
 	repaired := false
-	tags, err := s.editor.ReadTags(filePath)
+	readTags, err := s.editor.ReadTags(filePath)
 	if err != nil && opts.Repair && ctx.Err() == nil && s.repairer != nil {
 		if rErr := s.repairer(ctx, filePath); rErr == nil {
 			repaired = true
-			tags, err = s.editor.ReadTags(filePath)
+			readTags, err = s.editor.ReadTags(filePath)
 		} else {
 			err = fmt.Errorf("%w (repair failed: %v)", err, rErr)
 		}
@@ -119,12 +120,12 @@ func (s *Service) EnrichFile(ctx context.Context, filePath string, opts Options)
 		return result
 	}
 
-	updates := mp3.TagUpdates{
+	updates := tags.TagUpdates{
 		ClearLyrics:  opts.ClearLyrics,
 		ClearArtwork: opts.ClearArtwork,
 	}
 
-	meta := ResolveMetadata(filePath, tags)
+	meta := ResolveMetadata(filePath, readTags)
 	if meta.Title.Source == "filename" && meta.Title.Value != "" {
 		logrus.Debugf("Derived title from filename (%s): %s", filepath.Base(filePath), meta.Title.Value)
 	} else if meta.Title.Source != "" && meta.Title.Source != "TIT2" {
@@ -140,13 +141,13 @@ func (s *Service) EnrichFile(ctx context.Context, filePath string, opts Options)
 	var artworkData []byte
 	var artworkErr error
 
-	needLyrics := opts.Lyrics && (opts.Force || tags.Lyrics == "")
+	needLyrics := opts.Lyrics && (opts.Force || readTags.Lyrics == "")
 	if opts.Lyrics && !needLyrics {
 		result.LyricsOutcome = fetcher.OutcomeAlreadyPresent
 		logrus.Debugf("Lyrics already present for %s (skip; force to overwrite)", filepath.Base(filePath))
 	}
 
-	needArtwork := opts.Artwork && (opts.Force || len(tags.Artwork) == 0)
+	needArtwork := opts.Artwork && (opts.Force || len(readTags.Artwork) == 0)
 	if opts.Artwork && !needArtwork {
 		result.ArtworkOutcome = fetcher.OutcomeAlreadyPresent
 		logrus.Debugf("Artwork already present for %s (skip; force to overwrite)", filepath.Base(filePath))

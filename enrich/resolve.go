@@ -3,7 +3,7 @@ package enrich
 import (
 	"strings"
 
-	"github.com/capable-average/tagTonic/mp3"
+	"github.com/capable-average/tagTonic/tags"
 	"github.com/capable-average/tagTonic/utils"
 )
 
@@ -31,38 +31,38 @@ type fieldCandidate struct {
 }
 
 // ResolveMetadata resolves query metadata from tags and filePath using
-// fallback chains without mutating the underlying MP3Tags:
+// fallback chains without mutating the underlying tags.Tags:
 //   - Artist:       TPE1 -> TSOP -> TPE2 -> TSO2 (skipping compilation placeholders on TPE2/TSO2)
 //   - AlbumArtist:  TPE2 -> TSO2 -> TPE1 -> TSOP
 //   - Album:        TALB -> TSOA
 //   - Title:        TIT2 -> TSOT -> filename
-func ResolveMetadata(filePath string, tags *mp3.MP3Tags) ResolvedMetadata {
-	if tags == nil {
-		tags = &mp3.MP3Tags{}
+func ResolveMetadata(filePath string, audioTags *tags.Tags) ResolvedMetadata {
+	if audioTags == nil {
+		audioTags = &tags.Tags{}
 	}
 
 	derivedTitle := utils.DeriveTitleFromFilename(filePath)
 
 	return ResolvedMetadata{
 		Artist: resolveField(
-			fieldCandidate{value: tags.Artist, source: "TPE1"},
-			fieldCandidate{value: tags.ArtistSort, source: "TSOP", isSort: true},
-			fieldCandidate{value: tags.AlbumArtist, source: "TPE2", skipCompil: true},
-			fieldCandidate{value: tags.AlbumArtistSort, source: "TSO2", isSort: true, skipCompil: true},
+			fieldCandidate{value: audioTags.Artist, source: "TPE1"},
+			fieldCandidate{value: audioTags.ArtistSort, source: "TSOP", isSort: true},
+			fieldCandidate{value: audioTags.AlbumArtist, source: "TPE2", skipCompil: true},
+			fieldCandidate{value: audioTags.AlbumArtistSort, source: "TSO2", isSort: true, skipCompil: true},
 		),
 		AlbumArtist: resolveField(
-			fieldCandidate{value: tags.AlbumArtist, source: "TPE2"},
-			fieldCandidate{value: tags.AlbumArtistSort, source: "TSO2", isSort: true},
-			fieldCandidate{value: tags.Artist, source: "TPE1"},
-			fieldCandidate{value: tags.ArtistSort, source: "TSOP", isSort: true},
+			fieldCandidate{value: audioTags.AlbumArtist, source: "TPE2"},
+			fieldCandidate{value: audioTags.AlbumArtistSort, source: "TSO2", isSort: true},
+			fieldCandidate{value: audioTags.Artist, source: "TPE1"},
+			fieldCandidate{value: audioTags.ArtistSort, source: "TSOP", isSort: true},
 		),
 		Album: resolveField(
-			fieldCandidate{value: tags.Album, source: "TALB"},
-			fieldCandidate{value: tags.AlbumSort, source: "TSOA", isSort: true},
+			fieldCandidate{value: audioTags.Album, source: "TALB"},
+			fieldCandidate{value: audioTags.AlbumSort, source: "TSOA", isSort: true},
 		),
 		Title: resolveField(
-			fieldCandidate{value: tags.Title, source: "TIT2"},
-			fieldCandidate{value: tags.TitleSort, source: "TSOT", isSort: true},
+			fieldCandidate{value: audioTags.Title, source: "TIT2"},
+			fieldCandidate{value: audioTags.TitleSort, source: "TSOT", isSort: true},
 			fieldCandidate{value: derivedTitle, source: "filename"},
 		),
 	}

@@ -54,7 +54,7 @@ Examples:
 			cfg = config.DefaultConfig()
 		}
 
-		editor := mp3.NewTagEditorWithOptions(cfg.MaxArtworkSize, cfg.EnableImageResize)
+		editor := newAudioEditor(cfg.MaxArtworkSize, cfg.EnableImageResize)
 
 		var lyricsFetcher fetcher.LyricsFetcher
 		if cfg.GeniusAPIKey != "" {

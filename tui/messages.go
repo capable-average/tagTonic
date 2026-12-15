@@ -2,7 +2,7 @@ package tui
 
 import (
 	"github.com/capable-average/tagTonic/fetcher"
-	"github.com/capable-average/tagTonic/mp3"
+	"github.com/capable-average/tagTonic/tags"
 )
 
 type Mode int
@@ -21,7 +21,7 @@ const (
 type FileLoadedMsg struct {
 	RequestID uint64
 	FilePath  string
-	Tags      *mp3.MP3Tags
+	Tags      *tags.Tags
 }
 
 type FileLoadErrorMsg struct {

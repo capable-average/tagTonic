@@ -4,7 +4,6 @@ import (
 	"context"
 	"github.com/capable-average/tagTonic/enrich"
 	"github.com/capable-average/tagTonic/fetcher"
-	"github.com/capable-average/tagTonic/mp3"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -44,7 +43,7 @@ func (a *App) processBatchFile(filePath string, wantLyrics, wantArtwork bool) te
 		}
 		httpClient := fetcher.NewSharedHTTPClient()
 		svc = enrich.NewService(
-			mp3.NewTagEditor(),
+			newAudioEditor(0, true),
 			fetcher.NewLyricsFetcherWithOptions(geniusKey, httpClient),
 			fetcher.NewArtworkFetcherWithClient(httpClient),
 		)

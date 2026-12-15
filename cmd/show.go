@@ -9,6 +9,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/capable-average/tagTonic/mp3"
+	"github.com/capable-average/tagTonic/tags"
 	"github.com/capable-average/tagTonic/tui"
 	"github.com/capable-average/tagTonic/utils"
 
@@ -29,23 +30,23 @@ var showCmd = &cobra.Command{
 		if err := utils.ValidateMP3File(file); err != nil {
 			logrus.Fatal(err)
 		}
-		editor := mp3.NewTagEditor()
-		tags, err := editor.ReadTags(file)
+		editor := newAudioEditor(0, false)
+		readTags, err := editor.ReadTags(file)
 		if err != nil {
 			logrus.Fatalf("failed to read tags: %v", err)
 		}
 		derivedTitle := ""
-		if strings.TrimSpace(tags.Title) == "" {
+		if strings.TrimSpace(readTags.Title) == "" {
 			derivedTitle = utils.DeriveTitleFromFilename(file)
 		}
 		if showJSON {
 			out := struct {
 				File         string `json:"file"`
-				*mp3.MP3Tags `json:"tags"`
+				*tags.Tags   `json:"tags"`
 				LyricsLength int    `json:"lyricsLength"`
 				ArtworkBytes int    `json:"artworkBytes"`
 				DerivedTitle string `json:"derivedTitle,omitempty"`
-			}{File: filepath.Base(file), MP3Tags: tags, LyricsLength: len(tags.Lyrics), ArtworkBytes: len(tags.Artwork), DerivedTitle: derivedTitle}
+			}{File: filepath.Base(file), Tags: readTags, LyricsLength: len(readTags.Lyrics), ArtworkBytes: len(readTags.Artwork), DerivedTitle: derivedTitle}
 			enc := json.NewEncoder(os.Stdout)
 			enc.SetIndent("", "  ")
 			if err := enc.Encode(out); err != nil {
@@ -55,16 +56,16 @@ var showCmd = &cobra.Command{
 		}
 		tw := tabwriter.NewWriter(os.Stdout, 2, 4, 2, ' ', 0)
 		fmt.Fprintf(tw, "File:\t%s\n", filepath.Base(file))
-		fmt.Fprintf(tw, "Title:\t%s\n", tags.Title)
+		fmt.Fprintf(tw, "Title:\t%s\n", readTags.Title)
 		if derivedTitle != "" {
 			fmt.Fprintf(tw, "(Derived Title):\t%s\n", derivedTitle)
 		}
-		fmt.Fprintf(tw, "Artist:\t%s\n", tags.Artist)
-		fmt.Fprintf(tw, "Album:\t%s\n", tags.Album)
-		fmt.Fprintf(tw, "Genre:\t%s\n", tags.Genre)
-		fmt.Fprintf(tw, "Year:\t%d\n", tags.Year)
-		fmt.Fprintf(tw, "Lyrics Length:\t%d chars\n", len(tags.Lyrics))
-		fmt.Fprintf(tw, "Artwork Size:\t%d bytes\n", len(tags.Artwork))
+		fmt.Fprintf(tw, "Artist:\t%s\n", readTags.Artist)
+		fmt.Fprintf(tw, "Album:\t%s\n", readTags.Album)
+		fmt.Fprintf(tw, "Genre:\t%s\n", readTags.Genre)
+		fmt.Fprintf(tw, "Year:\t%d\n", readTags.Year)
+		fmt.Fprintf(tw, "Lyrics Length:\t%d chars\n", len(readTags.Lyrics))
+		fmt.Fprintf(tw, "Artwork Size:\t%d bytes\n", len(readTags.Artwork))
 		tw.Flush()
 
 		if showArtwork {
@@ -80,6 +81,12 @@ var showCmd = &cobra.Command{
 			}
 		}
 	},
+}
+
+func newAudioEditor(maxArtworkSize int, enableResize bool) tags.Editor {
+	return tags.NewRouter(map[string]tags.Editor{
+		".mp3": mp3.NewTagEditorWithOptions(maxArtworkSize, enableResize),
+	})
 }
 
 func init() {

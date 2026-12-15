@@ -7,6 +7,7 @@ import (
 	"github.com/capable-average/tagTonic/config"
 	"github.com/capable-average/tagTonic/enrich"
 	"github.com/capable-average/tagTonic/mp3"
+	"github.com/capable-average/tagTonic/tags"
 	"os"
 	"path/filepath"
 	"strings"
@@ -336,7 +337,7 @@ func (a *App) loadFile(file *FileEntry) tea.Cmd {
 		result := make(chan tea.Msg, 1)
 
 		go func() {
-			tagEditor := mp3.NewTagEditor()
+			tagEditor := newAudioEditor(0, false)
 			tags, err := tagEditor.ReadTags(file.Path)
 			if err != nil {
 				result <- FileLoadErrorMsg{
@@ -1202,4 +1203,10 @@ func RunWithConfigPath(configPath string) error {
 	_, err := p.Run()
 
 	return err
+}
+
+func newAudioEditor(maxArtworkSize int, enableResize bool) tags.Editor {
+	return tags.NewRouter(map[string]tags.Editor{
+		".mp3": mp3.NewTagEditorWithOptions(maxArtworkSize, enableResize),
+	})
 }

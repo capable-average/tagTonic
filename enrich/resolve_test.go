@@ -7,20 +7,20 @@ import (
 	"testing"
 
 	"github.com/capable-average/tagTonic/fetcher"
-	"github.com/capable-average/tagTonic/mp3"
+	"github.com/capable-average/tagTonic/tags"
 )
 
 func TestResolveMetadata(t *testing.T) {
 	tests := []struct {
 		name     string
 		filePath string
-		tags     *mp3.MP3Tags
+		tags     *tags.Tags
 		want     ResolvedMetadata
 	}{
 		{
 			name:     "primary frames take precedence",
 			filePath: "/music/01 - Ignored.mp3",
-			tags: &mp3.MP3Tags{
+			tags: &tags.Tags{
 				Title:           "Track Title",
 				TitleSort:       "Title, Track",
 				Artist:          "Track Artist",
@@ -40,7 +40,7 @@ func TestResolveMetadata(t *testing.T) {
 		{
 			name:     "sweet adeline case: TPE2 fallback for artist",
 			filePath: "/music/01 - Sweet Adeline.mp3",
-			tags: &mp3.MP3Tags{
+			tags: &tags.Tags{
 				Title:       "Sweet Adeline",
 				AlbumArtist: "Elliott Smith",
 				Album:       "XO",
@@ -55,7 +55,7 @@ func TestResolveMetadata(t *testing.T) {
 		{
 			name:     "pretty mary k case: TSO2 candidates and filename title",
 			filePath: "/music/21 - Pretty Mary K (other version).mp3",
-			tags: &mp3.MP3Tags{
+			tags: &tags.Tags{
 				Album:           "New Moon",
 				AlbumArtistSort: "Smith, Elliott",
 			},
@@ -69,7 +69,7 @@ func TestResolveMetadata(t *testing.T) {
 		{
 			name:     "artist skips compilation placeholders on TPE2 and TSO2",
 			filePath: "/music/03 - Track.mp3",
-			tags: &mp3.MP3Tags{
+			tags: &tags.Tags{
 				Title:       "Track",
 				AlbumArtist: "Various Artists",
 				Album:       "Comp",
@@ -84,7 +84,7 @@ func TestResolveMetadata(t *testing.T) {
 		{
 			name:     "sort frames fallback chain TSOP TSOA TSOT",
 			filePath: "/music/01 - Ignored.mp3",
-			tags: &mp3.MP3Tags{
+			tags: &tags.Tags{
 				TitleSort:  "Song, The",
 				ArtistSort: "Beatles, The",
 				AlbumSort:  "White Album, The",
@@ -99,7 +99,7 @@ func TestResolveMetadata(t *testing.T) {
 		{
 			name:     "multi-comma sort frame is not split",
 			filePath: "/music/01 - Track.mp3",
-			tags: &mp3.MP3Tags{
+			tags: &tags.Tags{
 				Title:      "Track",
 				ArtistSort: "Crosby, Stills, Nash & Young",
 			},
@@ -123,7 +123,7 @@ func TestResolveMetadata(t *testing.T) {
 
 func TestEnrichFile_SortCandidateFallbackOnNotFound(t *testing.T) {
 	ed := &fakeEditor{
-		tags: &mp3.MP3Tags{
+		tags: &tags.Tags{
 			Title:      "Earfquake",
 			ArtistSort: "Tyler, The Creator",
 		},
@@ -153,7 +153,7 @@ func TestEnrichFile_SortCandidateFallbackOnNotFound(t *testing.T) {
 
 func TestEnrichFile_StopsCandidatesOnTransientError(t *testing.T) {
 	ed := &fakeEditor{
-		tags: &mp3.MP3Tags{
+		tags: &tags.Tags{
 			Title:           "Pretty Mary K",
 			AlbumArtistSort: "Smith, Elliott",
 		},

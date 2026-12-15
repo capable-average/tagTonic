@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/bogem/id3v2"
+	"github.com/capable-average/tagTonic/tags"
 )
 
 func makeTestPNG(t *testing.T, w, h int) []byte {
@@ -190,9 +191,7 @@ func TestEditTags_PreservesUnrelatedFramesAndAudio(t *testing.T) {
 }
 
 func TestValidateArtwork_RejectsInvalidAndOversizedDimensions(t *testing.T) {
-	editor := NewTagEditor()
-
-	if err := editor.ValidateArtwork([]byte("not an image at all")); err == nil {
+	if err := tags.ValidateArtwork([]byte("not an image at all")); err == nil {
 		t.Fatalf("expected error for non-image data")
 	}
 
@@ -206,7 +205,7 @@ func TestValidateArtwork_RejectsInvalidAndOversizedDimensions(t *testing.T) {
 	pngHeader.Write([]byte{8, 2, 0, 0, 0})                    // bit depth, color type, etc.
 	_ = binary.Write(&pngHeader, binary.BigEndian, uint32(0)) // dummy CRC
 
-	if err := editor.ValidateArtwork(pngHeader.Bytes()); err == nil {
+	if err := tags.ValidateArtwork(pngHeader.Bytes()); err == nil {
 		t.Fatalf("expected error for oversized image dimensions")
 	}
 }
@@ -443,12 +442,11 @@ func BenchmarkResizeArtwork(b *testing.B) {
 		b.Fatalf("encode: %v", err)
 	}
 	data := buf.Bytes()
-	editor := NewTagEditor()
 
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if _, err := editor.ResizeArtwork(data, 500, 500); err != nil {
+		if _, err := tags.ResizeArtwork(data, 500, 500); err != nil {
 			b.Fatalf("ResizeArtwork: %v", err)
 		}
 	}

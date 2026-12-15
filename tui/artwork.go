@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"github.com/capable-average/tagTonic/mp3"
+	"github.com/capable-average/tagTonic/tags"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
@@ -21,7 +21,7 @@ import (
 
 type ArtworkRenderer struct {
 	cache     *Cache
-	tagEditor mp3.TagEditor
+	tagEditor tags.Editor
 }
 
 type ArtworkResult struct {
@@ -39,7 +39,7 @@ type ArtworkRenderMsg struct {
 func NewArtworkRenderer(cache *Cache) *ArtworkRenderer {
 	return &ArtworkRenderer{
 		cache:     cache,
-		tagEditor: mp3.NewTagEditor(),
+		tagEditor: newAudioEditor(0, false),
 	}
 }
 

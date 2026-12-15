@@ -1,7 +1,7 @@
 package tui
 
 import (
-	"github.com/capable-average/tagTonic/mp3"
+	"github.com/capable-average/tagTonic/tags"
 )
 
 // LoadCommonTags reads all selected files and populates the bulk editor
@@ -12,16 +12,16 @@ func (a *App) loadCommonTagsForBulk() {
 		return
 	}
 
-	te := mp3.NewTagEditor()
+	te := newAudioEditor(0, false)
 
 	// Read tags from all files
-	var allTags []*mp3.MP3Tags
+	var allTags []*tags.Tags
 	for _, filePath := range selectedFiles {
-		tags, err := te.ReadTags(filePath)
+		readTags, err := te.ReadTags(filePath)
 		if err != nil {
 			continue
 		}
-		allTags = append(allTags, tags)
+		allTags = append(allTags, readTags)
 	}
 
 	if len(allTags) == 0 {
@@ -29,18 +29,18 @@ func (a *App) loadCommonTagsForBulk() {
 	}
 
 	// Find common values
-	title := getCommonValue(allTags, func(t *mp3.MP3Tags) string { return t.Title })
-	artist := getCommonValue(allTags, func(t *mp3.MP3Tags) string { return t.Artist })
-	album := getCommonValue(allTags, func(t *mp3.MP3Tags) string { return t.Album })
-	genre := getCommonValue(allTags, func(t *mp3.MP3Tags) string { return t.Genre })
+	title := getCommonValue(allTags, func(t *tags.Tags) string { return t.Title })
+	artist := getCommonValue(allTags, func(t *tags.Tags) string { return t.Artist })
+	album := getCommonValue(allTags, func(t *tags.Tags) string { return t.Album })
+	genre := getCommonValue(allTags, func(t *tags.Tags) string { return t.Genre })
 
 	// Year is special - convert to string
 	var yearStrs []string
-	for _, tags := range allTags {
-		if tags.Year == 0 {
+	for _, item := range allTags {
+		if item.Year == 0 {
 			yearStrs = append(yearStrs, "")
 		} else {
-			yearStrs = append(yearStrs, a.bulkTagEditor.formatYear(tags.Year))
+			yearStrs = append(yearStrs, a.bulkTagEditor.formatYear(item.Year))
 		}
 	}
 	year := getCommonStringValue(yearStrs)
@@ -51,14 +51,14 @@ func (a *App) loadCommonTagsForBulk() {
 
 // getCommonValue returns the common value if all tags have the same value,
 // otherwise returns "<multiple values>"
-func getCommonValue(tags []*mp3.MP3Tags, getter func(*mp3.MP3Tags) string) string {
-	if len(tags) == 0 {
+func getCommonValue(items []*tags.Tags, getter func(*tags.Tags) string) string {
+	if len(items) == 0 {
 		return ""
 	}
 
-	firstValue := getter(tags[0])
-	for i := 1; i < len(tags); i++ {
-		if getter(tags[i]) != firstValue {
+	firstValue := getter(items[0])
+	for i := 1; i < len(items); i++ {
+		if getter(items[i]) != firstValue {
 			return "<multiple values>"
 		}
 	}

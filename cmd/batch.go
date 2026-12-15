@@ -205,7 +205,7 @@ func processBatchConcurrently(ctx context.Context, files []string, opts BatchOpt
 	}
 
 	httpClient := fetcher.NewSharedHTTPClient()
-	editor := mp3.NewTagEditorWithOptions(cfg.MaxArtworkSize, cfg.EnableImageResize)
+	editor := newAudioEditor(cfg.MaxArtworkSize, cfg.EnableImageResize)
 
 	var lyricsFetcher fetcher.LyricsFetcher
 	if cfg.GeniusAPIKey != "" {
