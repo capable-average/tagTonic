@@ -35,7 +35,7 @@ Examples:
 	Run: func(cmd *cobra.Command, args []string) {
 		filePath := args[0]
 
-		if err := utils.ValidateMP3File(filePath); err != nil {
+		if err := utils.ValidateAudioFile(filePath); err != nil {
 			logrus.Fatal(err)
 		}
 

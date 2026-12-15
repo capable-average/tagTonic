@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/capable-average/tagTonic/enrich"
 	"github.com/capable-average/tagTonic/fetcher"
 	"github.com/capable-average/tagTonic/mp3"
+	"github.com/capable-average/tagTonic/utils"
 
 	"github.com/schollz/progressbar/v3"
 	"github.com/sirupsen/logrus"
@@ -73,17 +75,17 @@ Examples:
 			}
 		}
 
-		files, err := findMP3Files(batchDir, batchPattern, batchRecursive)
+		files, err := findAudioFiles(batchDir, batchPattern, batchRecursive)
 		if err != nil {
-			logrus.Fatalf("Failed to find MP3 files: %v", err)
+			logrus.Fatalf("Failed to find audio files: %v", err)
 		}
 
 		if len(files) == 0 {
-			logrus.Info("No MP3 files found")
+			logrus.Info("No supported audio files found")
 			return
 		}
 
-		logrus.Infof("Found %d MP3 files to process with %d workers", len(files), batchWorkers)
+		logrus.Infof("Found %d audio files to process with %d workers", len(files), batchWorkers)
 
 		var bar *progressbar.ProgressBar
 		if !batchNoProgress {
@@ -129,8 +131,8 @@ Examples:
 func init() {
 	rootCmd.AddCommand(batchCmd)
 
-	batchCmd.Flags().StringVar(&batchDir, "dir", "", "Directory containing MP3 files")
-	batchCmd.Flags().StringVar(&batchPattern, "pattern", "*.mp3", "File pattern to match")
+	batchCmd.Flags().StringVar(&batchDir, "dir", "", "Directory containing audio files")
+	batchCmd.Flags().StringVar(&batchPattern, "pattern", "", "File pattern to match (default: all supported audio files)")
 	batchCmd.Flags().BoolVar(&batchLyrics, "lyrics", false, "Fetch lyrics for all files")
 	batchCmd.Flags().BoolVar(&batchArtwork, "artwork", false, "Fetch artwork for all files")
 	batchCmd.Flags().BoolVar(&batchRecursive, "recursive", false, "Search recursively in subdirectories")
@@ -142,8 +144,9 @@ func init() {
 	batchCmd.MarkFlagRequired("dir")
 }
 
-func findMP3Files(dir, pattern string, recursive bool) ([]string, error) {
+func findAudioFiles(dir, pattern string, recursive bool) ([]string, error) {
 	var files []string
+	lowerPattern := strings.ToLower(strings.TrimSpace(pattern))
 
 	walkFunc := func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -155,7 +158,13 @@ func findMP3Files(dir, pattern string, recursive bool) ([]string, error) {
 		}
 
 		if !info.IsDir() {
-			matched, err := filepath.Match(pattern, info.Name())
+			if lowerPattern == "" {
+				if utils.IsSupportedAudioExt(path) {
+					files = append(files, path)
+				}
+				return nil
+			}
+			matched, err := filepath.Match(lowerPattern, strings.ToLower(info.Name()))
 			if err != nil {
 				return err
 			}

@@ -157,7 +157,7 @@ func (f stubArtworkFetcherFunc) Fetch(ctx context.Context, title, artist, album 
 	return f(ctx, title, artist, album)
 }
 
-func TestFindMP3Files_RecursiveAndPattern(t *testing.T) {
+func TestFindAudioFiles_RecursiveAndCaseInsensitivePattern(t *testing.T) {
 	root := t.TempDir()
 	sub := filepath.Join(root, "album")
 	if err := os.MkdirAll(sub, 0755); err != nil {
@@ -165,21 +165,27 @@ func TestFindMP3Files_RecursiveAndPattern(t *testing.T) {
 	}
 	for _, p := range []string{
 		filepath.Join(root, "01.mp3"),
+		filepath.Join(root, "03.Mp3"),
 		filepath.Join(root, "cover.jpg"),
-		filepath.Join(sub, "02.mp3"),
+		filepath.Join(sub, "02.MP3"),
 	} {
 		if err := os.WriteFile(p, []byte("x"), 0644); err != nil {
 			t.Fatalf("write: %v", err)
 		}
 	}
 
-	nonRec, err := findMP3Files(root, "*.mp3", false)
-	if err != nil || len(nonRec) != 1 {
-		t.Fatalf("expected 1 non-recursive mp3, got %v (err=%v)", nonRec, err)
+	nonRec, err := findAudioFiles(root, "", false)
+	if err != nil || len(nonRec) != 2 {
+		t.Fatalf("expected 2 non-recursive audio files, got %v (err=%v)", nonRec, err)
 	}
 
-	rec, err := findMP3Files(root, "*.mp3", true)
-	if err != nil || len(rec) != 2 {
-		t.Fatalf("expected 2 recursive mp3s, got %v (err=%v)", rec, err)
+	recDefault, err := findAudioFiles(root, "", true)
+	if err != nil || len(recDefault) != 3 {
+		t.Fatalf("expected 3 recursive audio files with default pattern, got %v (err=%v)", recDefault, err)
+	}
+
+	recGlob, err := findAudioFiles(root, "*.mp3", true)
+	if err != nil || len(recGlob) != 3 {
+		t.Fatalf("expected 3 recursive mp3s with case-insensitive *.mp3, got %v (err=%v)", recGlob, err)
 	}
 }

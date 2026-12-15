@@ -523,7 +523,7 @@ func (a *App) renderFileBrowser(width, height int) string {
 		icon := IconFile
 		if entry.IsDir {
 			icon = IconFolder
-		} else if strings.HasSuffix(entry.Name, ".mp3") {
+		} else if entry.IsAudio {
 			icon = IconMusic
 		}
 		lineContent += icon + " "

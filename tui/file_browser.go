@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/capable-average/tagTonic/utils"
 )
 
 type FileBrowser struct {
@@ -20,11 +22,11 @@ type FileBrowser struct {
 }
 
 type FileEntry struct {
-	Name  string
-	Path  string
-	IsDir bool
-	Size  int64
-	IsMP3 bool
+	Name    string
+	Path    string
+	IsDir   bool
+	Size    int64
+	IsAudio bool
 }
 
 func NewFileBrowser(startDir string) *FileBrowser {
@@ -73,14 +75,14 @@ func (fb *FileBrowser) LoadDirectory() error {
 		}
 
 		entry := FileEntry{
-			Name:  item.Name(),
-			Path:  fullPath,
-			IsDir: item.IsDir(),
-			Size:  info.Size(),
-			IsMP3: strings.HasSuffix(strings.ToLower(item.Name()), ".mp3"),
+			Name:    item.Name(),
+			Path:    fullPath,
+			IsDir:   item.IsDir(),
+			Size:    info.Size(),
+			IsAudio: utils.IsSupportedAudioExt(item.Name()),
 		}
 
-		if entry.IsDir || entry.IsMP3 {
+		if entry.IsDir || entry.IsAudio {
 			fb.entries = append(fb.entries, entry)
 		}
 	}
@@ -122,7 +124,7 @@ func (fb *FileBrowser) GetSelectedFile() *FileEntry {
 	}
 
 	selected := &fb.filteredEntries[fb.selectedIndex]
-	if selected.IsMP3 {
+	if selected.IsAudio {
 		return selected
 	}
 
@@ -215,7 +217,7 @@ func (fb *FileBrowser) ToggleSelection() {
 	}
 
 	selected := fb.filteredEntries[fb.selectedIndex]
-	if !selected.IsMP3 {
+	if !selected.IsAudio {
 		return
 	}
 
