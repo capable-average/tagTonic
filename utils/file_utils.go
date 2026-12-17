@@ -20,7 +20,7 @@ func DeriveTitleFromFilename(filePath string) string {
 }
 
 // SupportedAudioExtensions lists the lowercase file extensions supported by tagtonic.
-var SupportedAudioExtensions = []string{".mp3"}
+var SupportedAudioExtensions = []string{".mp3", ".flac"}
 
 // IsSupportedAudioExt reports whether filePath has a supported audio extension
 // (matched case-insensitively).

@@ -1,18 +1,26 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 
+	"github.com/bogem/id3v2"
 	"github.com/capable-average/tagTonic/enrich"
 	"github.com/capable-average/tagTonic/fetcher"
+	"github.com/capable-average/tagTonic/flac"
+	"github.com/capable-average/tagTonic/mp3"
 	"github.com/capable-average/tagTonic/tags"
+	"github.com/go-flac/flacvorbis/v2"
+	goflac "github.com/go-flac/go-flac/v2"
 )
 
 type stubTagEditor struct {
@@ -166,8 +174,10 @@ func TestFindAudioFiles_RecursiveAndCaseInsensitivePattern(t *testing.T) {
 	for _, p := range []string{
 		filepath.Join(root, "01.mp3"),
 		filepath.Join(root, "03.Mp3"),
+		filepath.Join(root, "04.flac"),
 		filepath.Join(root, "cover.jpg"),
 		filepath.Join(sub, "02.MP3"),
+		filepath.Join(sub, "05.FLAC"),
 	} {
 		if err := os.WriteFile(p, []byte("x"), 0644); err != nil {
 			t.Fatalf("write: %v", err)
@@ -175,17 +185,103 @@ func TestFindAudioFiles_RecursiveAndCaseInsensitivePattern(t *testing.T) {
 	}
 
 	nonRec, err := findAudioFiles(root, "", false)
-	if err != nil || len(nonRec) != 2 {
-		t.Fatalf("expected 2 non-recursive audio files, got %v (err=%v)", nonRec, err)
+	if err != nil || len(nonRec) != 3 {
+		t.Fatalf("expected 3 non-recursive audio files, got %v (err=%v)", nonRec, err)
 	}
 
 	recDefault, err := findAudioFiles(root, "", true)
-	if err != nil || len(recDefault) != 3 {
-		t.Fatalf("expected 3 recursive audio files with default pattern, got %v (err=%v)", recDefault, err)
+	if err != nil || len(recDefault) != 5 {
+		t.Fatalf("expected 5 recursive audio files with default pattern, got %v (err=%v)", recDefault, err)
 	}
 
 	recGlob, err := findAudioFiles(root, "*.mp3", true)
 	if err != nil || len(recGlob) != 3 {
 		t.Fatalf("expected 3 recursive mp3s with case-insensitive *.mp3, got %v (err=%v)", recGlob, err)
+	}
+}
+
+func TestRunBatchPool_MixedMP3AndFLACRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+
+	// Create minimal valid MP3.
+	mp3Path := filepath.Join(dir, "01.Mp3")
+	mp3Tag := id3v2.NewEmptyTag()
+	mp3Tag.SetTitle("Track One")
+	mp3Tag.SetArtist("Artist")
+	mp3Tag.SetAlbum("Album")
+	var mp3Buf bytes.Buffer
+	if _, err := mp3Tag.WriteTo(&mp3Buf); err != nil {
+		t.Fatalf("mp3 write tag: %v", err)
+	}
+	mp3Buf.Write([]byte{0xFF, 0xFB, 0x90, 0x00})
+	if err := os.WriteFile(mp3Path, mp3Buf.Bytes(), 0644); err != nil {
+		t.Fatalf("write mp3: %v", err)
+	}
+
+	// Create minimal valid FLAC.
+	flacPath := filepath.Join(dir, "02.FLAC")
+	var rawFlac bytes.Buffer
+	rawFlac.WriteString("fLaC")
+	rawFlac.Write([]byte{0x80, 0x00, 0x00, 34})
+	rawFlac.Write(make([]byte, 34))
+	rawFlac.Write([]byte{0xFF, 0xF8, 0x69, 0x00})
+	parsedFlac, err := goflac.ParseBytes(bytes.NewReader(rawFlac.Bytes()))
+	if err != nil {
+		t.Fatalf("parse minimal flac: %v", err)
+	}
+	cmt := flacvorbis.New()
+	_ = cmt.Add("TITLE", "Track Two")
+	_ = cmt.Add("ARTIST", "Artist")
+	_ = cmt.Add("ALBUM", "Album")
+	cmtBlk := cmt.Marshal()
+	parsedFlac.Meta = append(parsedFlac.Meta, &cmtBlk)
+	var flacOut bytes.Buffer
+	if _, err := parsedFlac.WriteTo(&flacOut); err != nil {
+		t.Fatalf("flac WriteTo: %v", err)
+	}
+	_ = parsedFlac.Close()
+	if err := os.WriteFile(flacPath, flacOut.Bytes(), 0644); err != nil {
+		t.Fatalf("write flac: %v", err)
+	}
+
+	// Encode a small valid JPEG for artwork.
+	var imgBuf bytes.Buffer
+	if err := jpeg.Encode(&imgBuf, image.NewRGBA(image.Rect(0, 0, 16, 16)), &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatalf("encode jpeg: %v", err)
+	}
+
+	router := tags.NewRouter(map[string]tags.Editor{
+		".mp3":  mp3.NewTagEditor(),
+		".flac": flac.NewTagEditor(),
+	})
+	svc := enrich.NewService(
+		router,
+		stubLyricsFetcher{lyrics: "mixed format lyrics"},
+		stubArtworkFetcherFunc(func(context.Context, string, string, string) ([]byte, error) {
+			return imgBuf.Bytes(), nil
+		}),
+	)
+
+	files, err := findAudioFiles(dir, "", false)
+	if err != nil || len(files) != 2 {
+		t.Fatalf("findAudioFiles = %v (err=%v), want 2 files", files, err)
+	}
+
+	stats := runBatchPool(context.Background(), files, 2, BatchOptions{
+		Lyrics:  true,
+		Artwork: true,
+	}, svc, nil)
+	if stats.processed != 2 || stats.updated != 2 || stats.errors != 0 {
+		t.Fatalf("unexpected stats: %+v", stats)
+	}
+
+	for _, p := range []string{mp3Path, flacPath} {
+		got, err := router.ReadTags(p)
+		if err != nil {
+			t.Fatalf("ReadTags(%s): %v", p, err)
+		}
+		if got.Lyrics != "mixed format lyrics" || len(got.Artwork) == 0 {
+			t.Fatalf("expected enriched lyrics & artwork for %s, got lyrics=%q artLen=%d", p, got.Lyrics, len(got.Artwork))
+		}
 	}
 }

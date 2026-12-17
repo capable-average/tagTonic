@@ -229,8 +229,10 @@ func (te *TagEditor) SaveTags(filePath string) error {
 		Artist: te.currentTags.Artist,
 		Album:  te.currentTags.Album,
 		Genre:  te.currentTags.Genre,
-		Year:   te.currentTags.Year,
 		Lyrics: te.currentTags.Lyrics,
+	}
+	if te.originalTags == nil || te.currentTags.Year != te.originalTags.Year {
+		updates.Year = te.currentTags.Year
 	}
 	if te.originalTags != nil {
 		updates.ClearTitle = te.currentTags.Title == "" && te.originalTags.Title != ""

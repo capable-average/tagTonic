@@ -8,6 +8,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/capable-average/tagTonic/flac"
 	"github.com/capable-average/tagTonic/mp3"
 	"github.com/capable-average/tagTonic/tags"
 	"github.com/capable-average/tagTonic/tui"
@@ -85,7 +86,8 @@ var showCmd = &cobra.Command{
 
 func newAudioEditor(maxArtworkSize int, enableResize bool) tags.Editor {
 	return tags.NewRouter(map[string]tags.Editor{
-		".mp3": mp3.NewTagEditorWithOptions(maxArtworkSize, enableResize),
+		".mp3":  mp3.NewTagEditorWithOptions(maxArtworkSize, enableResize),
+		".flac": flac.NewTagEditorWithOptions(maxArtworkSize, enableResize),
 	})
 }
 

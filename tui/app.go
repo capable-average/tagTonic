@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/capable-average/tagTonic/config"
 	"github.com/capable-average/tagTonic/enrich"
+	"github.com/capable-average/tagTonic/flac"
 	"github.com/capable-average/tagTonic/mp3"
 	"github.com/capable-average/tagTonic/tags"
 	"os"
@@ -1207,6 +1208,7 @@ func RunWithConfigPath(configPath string) error {
 
 func newAudioEditor(maxArtworkSize int, enableResize bool) tags.Editor {
 	return tags.NewRouter(map[string]tags.Editor{
-		".mp3": mp3.NewTagEditorWithOptions(maxArtworkSize, enableResize),
+		".mp3":  mp3.NewTagEditorWithOptions(maxArtworkSize, enableResize),
+		".flac": flac.NewTagEditorWithOptions(maxArtworkSize, enableResize),
 	})
 }

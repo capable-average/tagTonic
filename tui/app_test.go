@@ -95,6 +95,18 @@ func TestTagEditor_SaveTagsClearsFields(t *testing.T) {
 	if !u.ClearTitle || !u.ClearYear || !u.ClearLyrics || u.ClearArtist {
 		t.Fatalf("unexpected clear flags: %+v", u)
 	}
+
+	// Unchanged Year should not be re-sent on SaveTags (preserves full DATE like YYYY-MM-DD).
+	te.LoadTags(&tags.Tags{Title: "Old", Year: 2004})
+	te.StartEditing(FieldTitle)
+	te.UpdateEditBuffer("New")
+	te.StopEditing()
+	if err := te.SaveTags("track.flac"); err != nil {
+		t.Fatalf("SaveTags flac: %v", err)
+	}
+	if got := stub.saved[1]; got.Year != 0 || got.ClearYear {
+		t.Fatalf("expected unchanged Year to be omitted from TagUpdates, got Year=%d ClearYear=%v", got.Year, got.ClearYear)
+	}
 }
 
 type stubSingleEditor struct {

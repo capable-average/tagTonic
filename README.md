@@ -2,7 +2,7 @@
 
 # tagtonic
 
-Edit MP3 tags, pull lyrics and embed album art right from your terminal. Supports Kitty graphics protocol artwork rendering ₍^. .^₎⟆
+Edit MP3 and FLAC tags, pull lyrics and embed album art right from your terminal. Supports Kitty graphics protocol artwork rendering ₍^. .^₎⟆
 
 [Article on dev.to](https://dev.to/capable_average/tagtonic-automating-10-years-of-messy-mp3-metadata-using-go-4b3j)
 
@@ -21,7 +21,7 @@ Edit MP3 tags, pull lyrics and embed album art right from your terminal. Support
 
 - **Interactive TUI** – Bubble Tea with bulk tag editing + Kitty protocol artwork preview
 - **Batch Processing** – Concurrent worker pool with album-level artwork caching and rate limiting
-- **Smart Fetching** – Grabs lyrics and album-matched artwork from multiple providers using mp3 metadata
+- **Smart Fetching** – Grabs lyrics and album-matched artwork from multiple providers using MP3/FLAC metadata
 
 ---
 
@@ -86,7 +86,7 @@ Press `?` inside the TUI for all keyboard shortcuts, or run `tagtonic <cmd> --he
 ## Providers, Behaviour & Config
 
 ### Metadata Providers
-- **Lyrics:** Genius, AZLyrics, Lyrics.ovh, ChartLyrics
+- **Lyrics:** LRCLIB, Lyrics.ovh, Genius (with API token), ChartLyrics, AZLyrics
 - **Artwork:** MusicBrainz (+ Cover Art Archive), iTunes, Deezer (scored by normalized artist/album match, not response speed)
 
 ### Skip, Force & Concurrency

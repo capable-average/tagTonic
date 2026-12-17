@@ -106,8 +106,9 @@ func (s *Service) EnrichFile(ctx context.Context, filePath string, opts Options)
 	}
 
 	repaired := false
+	canRepair := opts.Repair && s.repairer != nil && strings.EqualFold(filepath.Ext(filePath), ".mp3")
 	readTags, err := s.editor.ReadTags(filePath)
-	if err != nil && opts.Repair && ctx.Err() == nil && s.repairer != nil {
+	if err != nil && canRepair && ctx.Err() == nil {
 		if rErr := s.repairer(ctx, filePath); rErr == nil {
 			repaired = true
 			readTags, err = s.editor.ReadTags(filePath)
@@ -211,7 +212,7 @@ func (s *Service) EnrichFile(ctx context.Context, filePath string, opts Options)
 		}
 
 		err := s.editor.EditTags(filePath, updates)
-		if err != nil && opts.Repair && !repaired && ctx.Err() == nil && s.repairer != nil && strings.Contains(err.Error(), "failed to open file:") {
+		if err != nil && canRepair && !repaired && ctx.Err() == nil && strings.Contains(err.Error(), "failed to open file:") {
 			if rErr := s.repairer(ctx, filePath); rErr == nil {
 				repaired = true
 				err = s.editor.EditTags(filePath, updates)
